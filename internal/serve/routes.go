@@ -15,8 +15,8 @@ import (
 )
 
 // routePollInterval is how often the service checks for new apps and newly
-// live deploys. The agent writes them to the database; the service reloads
-// Caddy when they change.
+// live deploys. The agent writes them to the database; the service switches
+// the proxy when they change.
 const routePollInterval = time.Second
 
 // notDeployedPage is served on an app's address until its first deploy is
@@ -67,7 +67,8 @@ func loadAppRoutes(ctx context.Context, db *sql.DB, publicIP string) ([]appRoute
 	return routes, rows.Err()
 }
 
-// watchAppRoutes reloads Caddy whenever the app routes change.
+// watchAppRoutes moves each app's traffic to its live release as soon as it
+// changes, and reloads Caddy only when apps are added or removed.
 func watchAppRoutes(ctx context.Context, db *sql.DB, settings caddySettings, current []appRoute) {
 	ticker := time.NewTicker(routePollInterval)
 	defer ticker.Stop()
@@ -88,15 +89,26 @@ func watchAppRoutes(ctx context.Context, db *sql.DB, settings caddySettings, cur
 			continue
 		}
 
-		if err := loadCaddy(settings, routes); err != nil {
-			slog.Error("reload the web server with new app routes", "error", err)
-			continue
+		if hasNewHosts(routes, current) {
+			if err := loadCaddy(settings, routes); err != nil {
+				slog.Error("reload the web server with new app routes", "error", err)
+				continue
+			}
 		}
+		setLiveUpstreams(routes)
 		current = routes
 		if err := recordServedRoutes(ctx, db, routes); err != nil {
 			slog.Error("record the served app routes", "error", err)
 		}
 	}
+}
+
+// hasNewHosts reports whether the apps' addresses differ, which Caddy's config
+// and certificates depend on. A new live release changes only an upstream.
+func hasNewHosts(routes, current []appRoute) bool {
+	return !slices.EqualFunc(routes, current, func(route, currentRoute appRoute) bool {
+		return route.Host == currentRoute.Host && route.AppName == currentRoute.AppName
+	})
 }
 
 func loadCaddy(settings caddySettings, routes []appRoute) error {
@@ -136,25 +148,36 @@ func recordServedRoutes(ctx context.Context, db *sql.DB, routes []appRoute) erro
 	return tx.Commit()
 }
 
-// appCaddyRoute proxies an app's host to its live container, or serves the
-// not-deployed page. App responses get none of the dashboard's headers.
-func appCaddyRoute(route appRoute) map[string]any {
-	handler := map[string]any{
+// appCaddyRoutes proxies an app's host to its live container, or serves the
+// not-deployed page while it has none. Which one applies is decided per
+// request, so a new release never needs a config reload. A request whose
+// upstream refuses the connection, as when its container has just been
+// removed, is retried against the current one; nothing was sent, so this is
+// safe for any method. App responses get none of the dashboard's headers.
+func appCaddyRoutes(route appRoute) []any {
+	host := []string{route.Host}
+	proxy := map[string]any{
+		"handler":           "reverse_proxy",
+		"dynamic_upstreams": map[string]any{"source": "tero_app", "app": route.AppName},
+		"load_balancing":    map[string]any{"try_duration": "5s", "try_interval": "250ms"},
+	}
+	notDeployed := map[string]any{
 		"handler":     "static_response",
 		"status_code": 503,
 		"headers":     map[string][]string{"Content-Type": {"text/html; charset=utf-8"}, "Retry-After": {"30"}},
 		"body":        notDeployedPage,
 	}
-	if route.Upstream != "" {
-		handler = map[string]any{
-			"handler":   "reverse_proxy",
-			"upstreams": []any{map[string]any{"dial": route.Upstream}},
-		}
-	}
 
-	return map[string]any{
-		"match":    []any{map[string]any{"host": []string{route.Host}}},
-		"handle":   []any{handler},
-		"terminal": true,
+	return []any{
+		map[string]any{
+			"match":    []any{map[string]any{"host": host, "tero_app_live": route.AppName}},
+			"handle":   []any{proxy},
+			"terminal": true,
+		},
+		map[string]any{
+			"match":    []any{map[string]any{"host": host}},
+			"handle":   []any{notDeployed},
+			"terminal": true,
+		},
 	}
 }

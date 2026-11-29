@@ -73,6 +73,7 @@ func testDeploys(t *testing.T) {
 	t.Run("apps: App process exits", testAppProcessExits)
 	t.Run("deployments: Redeploy picks up a new commit / Successful deploy / Redeploy while one is queued", testRedeployNewCommit)
 	t.Run("deployments: Failed redeploy", testFailedRedeploy)
+	t.Run("deployments: Requests during a deploy", testRequestsDuringDeploy)
 	t.Run("deployments: Setting off, deploy succeeds / Setting off, deploy fails", testStopFirst)
 	t.Run("process-isolation: Dashboard cannot trigger root work", testAppRoutesNoRootWork)
 	t.Run("deployments: Interrupted deploy", testInterruptedDeploy)
@@ -444,6 +445,95 @@ func testFailedRedeploy(t *testing.T) {
 		t.Errorf("%d requests failed while the redeploy ran", failedRequests)
 	}
 	assertContains(t, fetchApp(t, redeployApp, "/").output, "second commit")
+}
+
+// loadClients is how many request loops run at once against an app, so the
+// switch is crossed by requests in flight, not only by requests started after it.
+const loadClients = 4
+
+// minLoadRequests is fewer requests than the loops send during any deploy, so
+// a load that never ran can't pass as one that saw no failures.
+const minLoadRequests = 100
+
+func testRequestsDuringDeploy(t *testing.T) {
+	pushToRedeployBranch(t, bunServer("under load"))
+
+	stopLoad := startLoad(t, redeployApp)
+	detail, _ := redeployAndWatch(t, redeployApp)
+	if detail.Deploys[0].State != "live" {
+		stopLoad()
+		t.Fatalf("redeploy under load = %s: %s", detail.Deploys[0].State, detail.Deploys[0].Reason)
+	}
+	// The old release is removed after the proxy switches, so the load keeps
+	// running until the new one answers and a little past it.
+	waitUntil(t, 15*time.Second, func() bool {
+		return strings.Contains(fetchApp(t, redeployApp, "/").output, "under load")
+	})
+	time.Sleep(10 * time.Second)
+	requests := stopLoad()
+
+	if len(requests) < minLoadRequests {
+		t.Fatalf("the load sent %d requests during the redeploy, want at least %d", len(requests), minLoadRequests)
+	}
+	var failed []loadRequest
+	for _, request := range requests {
+		if request.status != "200" {
+			failed = append(failed, request)
+		}
+	}
+	if len(failed) == 0 {
+		return
+	}
+
+	t.Errorf("%d of %d requests during the redeploy didn't get 200", len(failed), len(requests))
+	for _, request := range failed[:min(len(failed), 10)] {
+		t.Errorf("started at %s: status %s, curl exit %s", request.startedAt, request.status, request.curlExit)
+	}
+	first := failed[0].startedAt
+	t.Logf("the service and agent around the first failure:\n%s", run(t, fmt.Sprintf(
+		"sudo journalctl -u tero -u tero-agent -u tero-podman --since @$((%s - 5)) --until @$((%s + 10)) --no-pager -o short-precise", first, first)).output)
+}
+
+// loadRequest is one request the load sent: the second it started, the HTTP
+// status (000 when nothing came back) and curl's exit code, which tells a
+// refused connection (7) from a reset (56), an empty reply (52) or a timeout (28).
+type loadRequest struct {
+	startedAt string
+	status    string
+	curlExit  string
+}
+
+// startLoad starts loadClients loops in the VM that request the app's address
+// back to back and record each request. The returned function stops them and
+// returns every request. curl waits up to 30 seconds, so a request answered
+// slowly on a busy server still counts as answered.
+func startLoad(t *testing.T, app string) func() []loadRequest {
+	t.Helper()
+	host := appAddress(app)
+	prefix := "/tmp/e2e-load-" + app
+	request := fmt.Sprintf(`curl -sk --max-time 30 --resolve %s:443:127.0.0.1 -o /dev/null -w "%%{http_code} %%{exitcode}" https://%s/`, host, host)
+	must(t, fmt.Sprintf(`set -e
+		rm -f %[1]s.*
+		touch %[1]s.run
+		for client in $(seq %[2]d); do
+			setsid bash -c 'while [ -e %[1]s.run ]; do echo "$(date +%%s) $(%[3]s)" >> %[1]s.$0.requests; done' "$client" >/dev/null 2>&1 </dev/null &
+		done`, prefix, loadClients, request))
+
+	return func() []loadRequest {
+		t.Helper()
+		// The loops finish the request in flight, at most curl's 30-second limit.
+		output := must(t, fmt.Sprintf("rm -f %[1]s.run && sleep 31 && cat %[1]s.*.requests", prefix))
+
+		var requests []loadRequest
+		for _, line := range strings.Split(output, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 3 {
+				continue
+			}
+			requests = append(requests, loadRequest{startedAt: fields[0], status: fields[1], curlExit: fields[2]})
+		}
+		return requests
+	}
 }
 
 // testAppRoutesNoRootWork extends slice 1's check to the app routes: the

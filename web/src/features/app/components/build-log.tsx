@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 
 import { DeployStateBadge } from '../../../components/deploy-state-badge';
 import { type Deploy, deployLogURL } from '../../../lib/utils/api';
+import { useNow } from '../../../lib/utils/clock';
 import { formatDuration } from '../../../lib/utils/duration';
 import { useMessages } from '../../../lib/utils/locale';
 
@@ -53,7 +54,7 @@ export function BuildLog({ deploy, action }: { deploy: Deploy; action?: ReactNod
 			<div className="dh">
 				<DeployStateBadge state={deploy.state} />
 				<h2 id={headingID}>{messages.heading(deploy.id)}</h2>
-				<div className="meta">{isStreaming && <DeployProgress queuedAt={deploy.queuedAt} lastOutputAt={lastOutputAt} />}</div>
+				<div className="meta">{isStreaming && <DeployProgress since={runningSince(deploy)} lastOutputAt={lastOutputAt} />}</div>
 				{action}
 			</div>
 			{status === 'unavailable' && (
@@ -77,19 +78,25 @@ export function BuildLog({ deploy, action }: { deploy: Deploy; action?: ReactNod
 	);
 }
 
+/** When the deploy started running, as the history counts it, or when it was queued while it waits. */
+function runningSince(deploy: Deploy): number {
+	const hasStarted = deploy.startedAt > 0;
+	return hasStarted ? deploy.startedAt : deploy.queuedAt;
+}
+
 type DeployProgressProps = {
 	/** Seconds since the epoch, as the API sends it. */
-	queuedAt: number;
+	since: number;
 	/** Milliseconds since the epoch. */
 	lastOutputAt: number;
 };
 
 /** How long the deploy has run, and a note when its log has gone quiet. */
-function DeployProgress({ queuedAt, lastOutputAt }: DeployProgressProps) {
+function DeployProgress({ since, lastOutputAt }: DeployProgressProps) {
 	const messages = useMessages().app.buildLog;
 	const now = useNow();
 
-	const elapsed = formatDuration(now - queuedAt * 1000);
+	const elapsed = formatDuration(now - since * 1000);
 	const quietForMs = now - lastOutputAt;
 	const isQuiet = quietForMs >= quietAfterMs;
 
@@ -99,16 +106,4 @@ function DeployProgress({ queuedAt, lastOutputAt }: DeployProgressProps) {
 			{isQuiet && <p>{messages.quiet(formatDuration(quietForMs))}</p>}
 		</>
 	);
-}
-
-/** The current time, updated every second. */
-function useNow(): number {
-	const [now, setNow] = useState(() => Date.now());
-
-	useEffect(() => {
-		const timer = window.setInterval(() => setNow(Date.now()), 1000);
-		return () => window.clearInterval(timer);
-	}, []);
-
-	return now;
 }

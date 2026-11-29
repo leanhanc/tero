@@ -443,7 +443,10 @@ type Deploy struct {
 	Trigger       string `json:"trigger"`
 	PushedBy      string `json:"pushedBy"`
 	QueuedAt      int64  `json:"queuedAt"`
-	FinishedAt    int64  `json:"finishedAt"`
+	// StartedAt is when the agent took the deploy from the queue, 0 while
+	// queued.
+	StartedAt  int64 `json:"startedAt"`
+	FinishedAt int64 `json:"finishedAt"`
 }
 
 // Detail is everything the app page shows.
@@ -507,7 +510,7 @@ func (s *Service) DeployState(ctx context.Context, deployID int64) (deploys.Stat
 
 func (s *Service) recentDeploys(ctx context.Context, appID int64) ([]Deploy, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, state, failed_step, reason, commit_sha, commit_message, trigger_type, pushed_by, queued_at, finished_at
+		SELECT id, state, failed_step, reason, commit_sha, commit_message, trigger_type, pushed_by, queued_at, started_at, finished_at
 		FROM deploys WHERE app_id = ? ORDER BY id DESC LIMIT ?`, appID, recentDeploys)
 	if err != nil {
 		return nil, err
@@ -518,7 +521,7 @@ func (s *Service) recentDeploys(ctx context.Context, appID int64) ([]Deploy, err
 	for rows.Next() {
 		var deploy Deploy
 		err := rows.Scan(&deploy.ID, &deploy.State, &deploy.FailedStep, &deploy.Reason,
-			&deploy.CommitSHA, &deploy.CommitMessage, &deploy.Trigger, &deploy.PushedBy, &deploy.QueuedAt, &deploy.FinishedAt)
+			&deploy.CommitSHA, &deploy.CommitMessage, &deploy.Trigger, &deploy.PushedBy, &deploy.QueuedAt, &deploy.StartedAt, &deploy.FinishedAt)
 		if err != nil {
 			return nil, err
 		}

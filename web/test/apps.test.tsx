@@ -87,6 +87,7 @@ const failedApp = {
 			trigger: 'push',
 			pushedBy: 'leanhanc',
 			queuedAt: 1_800_000_000,
+			startedAt: 1_800_000_005,
 			finishedAt: 1_800_000_060,
 		},
 	],
@@ -263,6 +264,37 @@ describe('apps', () => {
 		expect(await screen.findByText('A push by leanhanc')).toBeTruthy();
 	});
 
+	// deployments: View history
+	it('shows how long each finished deploy took', async () => {
+		openAt('/apps/api?tab=deploys');
+		const queuedOnly = { ...failedApp.deploys[0], id: 6, state: 'failed', failedStep: '', startedAt: 0, finishedAt: 1_799_999_000 };
+		mockAPI({ '/api/state': [loggedIn], '/api/apps/api': [{ status: 200, body: { ...failedApp, deploys: [failedApp.deploys[0], queuedOnly] } }] });
+		mockEventSource([]);
+		render(<App />);
+
+		expect(await screen.findByText(/Took 55s/)).toBeTruthy();
+		expect(screen.getAllByText(/Took /)).toHaveLength(1);
+	});
+
+	// deployments: Deploy in progress
+	it('counts up while a deploy waits and while it runs', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		vi.setSystemTime(new Date('2026-10-21T22:00:00Z'));
+		openAt('/apps/api?tab=deploys');
+		const now = Date.parse('2026-10-21T22:00:00Z') / 1000;
+		const running = { ...failedApp.deploys[0], state: 'building', reason: '', failedStep: '', queuedAt: now - 100, startedAt: now - 90, finishedAt: 0 };
+		const waiting = { ...running, id: 8, state: 'queued', queuedAt: now - 30, startedAt: 0 };
+		mockAPI({ '/api/state': [loggedIn], '/api/apps/api': [{ status: 200, body: { ...failedApp, deploys: [waiting, running] } }] });
+		mockEventSource([]);
+		render(<App />);
+
+		expect(await screen.findByText(/Waiting for 30s/)).toBeTruthy();
+		expect(screen.getByText(/Running for 1m 30s$/)).toBeTruthy();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(await screen.findByText(/Running for 1m 32s$/)).toBeTruthy();
+		vi.useRealTimers();
+	});
+
 	it('turns off deploy on push and keeps the other setting', async () => {
 		openAt('/apps/api?tab=settings');
 		const calls = mockAPI({
@@ -290,7 +322,7 @@ describe('apps', () => {
 		const queuedAt = Date.parse('2026-10-21T21:56:48Z') / 1000;
 		const building = {
 			...failedApp,
-			deploys: failedApp.deploys.map((deploy) => ({ ...deploy, state: 'building', reason: '', failedStep: '', queuedAt })),
+			deploys: failedApp.deploys.map((deploy) => ({ ...deploy, state: 'building', reason: '', failedStep: '', queuedAt, startedAt: queuedAt })),
 		};
 		mockAPI({ '/api/state': [loggedIn], '/api/apps/api': [{ status: 200, body: building }] });
 		mockEventSource([{ type: 'log', data: JSON.stringify('#15 npm install\n') }]);

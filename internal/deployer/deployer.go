@@ -31,9 +31,12 @@ const (
 	startTimeout     = 60 * time.Second
 	lastOutputLines  = 50
 	resumeOldTimeout = 60 * time.Second
-	// routeSwitchTimeout bounds the wait for the service to reload its proxy,
+	// routeSwitchTimeout bounds the wait for the service to switch its proxy,
 	// which it checks for every second.
 	routeSwitchTimeout = 15 * time.Second
+	// drainTime lets requests the old release had already received finish
+	// once the proxy sends new ones to the new release.
+	drainTime = 5 * time.Second
 	// cleanupTimeout bounds discarding a failed release, resuming the old
 	// one and removing a replaced one, so a stuck podman can't keep the
 	// deploy from ending.
@@ -342,6 +345,11 @@ func (p Pipeline) retireOldRelease(ctx context.Context, appName string, hostPort
 		fmt.Fprintf(log, "Couldn't check that the proxy switched to the new release: %v\n", err)
 	} else if !isServed {
 		fmt.Fprintln(log, "The proxy hadn't switched to the new release yet when the old one was stopped")
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(drainTime):
 	}
 
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)

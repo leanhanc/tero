@@ -68,6 +68,7 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	setLiveUpstreams(routes)
 	if err := loadCaddy(settings, routes); err != nil {
 		return err
 	}
@@ -130,7 +131,7 @@ func buildCaddyConfig(settings caddySettings, appRoutes []appRoute) (*caddy.Conf
 	httpsRoutes := []any{dashboardRoute}
 	subjects := []string{domain}
 	for _, route := range appRoutes {
-		httpsRoutes = append(httpsRoutes, appCaddyRoute(route))
+		httpsRoutes = append(httpsRoutes, appCaddyRoutes(route)...)
 		subjects = append(subjects, route.Host)
 	}
 

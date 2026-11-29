@@ -40,6 +40,8 @@ export type Deploy = {
 	/** The GitHub login of whoever pushed, for a push. */
 	pushedBy: string;
 	queuedAt: number;
+	/** When the agent took it from the queue, 0 while queued. */
+	startedAt: number;
 	finishedAt: number;
 };
 

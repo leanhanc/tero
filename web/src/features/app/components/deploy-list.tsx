@@ -1,6 +1,8 @@
 import type { Deploy } from '../../../lib/utils/api';
 import type { Messages } from '../../../locales/en';
+import { useNow } from '../../../lib/utils/clock';
 import { describeFailedStep, describeState, stateTone } from '../../../lib/utils/deploy-states';
+import { formatDuration } from '../../../lib/utils/duration';
 import { useFormatTime, useMessages } from '../../../lib/utils/locale';
 
 type DeployListProps = {
@@ -56,6 +58,7 @@ function DeployRow({ deploy, isShown, onSelect }: DeployRowProps) {
 			<div className="meta row">
 				<span>
 					<time dateTime={queuedAt.toISOString()}>{formatTime(queuedAt)}</time> · <span>{describeTrigger(deploy, messages.app.deploys.triggers)}</span>
+					<DeployDuration deploy={deploy} />
 				</span>
 				<button className="t-btn secondary sm" type="button" onClick={() => onSelect(deploy.id)} aria-pressed={isShown}>
 					{messages.app.deploys.showLog}
@@ -64,6 +67,43 @@ function DeployRow({ deploy, isShown, onSelect }: DeployRowProps) {
 			</div>
 		</li>
 	);
+}
+
+/** How long a finished deploy took, or how long an unfinished one has waited or run so far. */
+function DeployDuration({ deploy }: { deploy: Deploy }) {
+	const messages = useMessages().app.deploys.duration;
+	const isQueued = deploy.state === 'queued';
+	const isRunning = deploy.state === 'building' || deploy.state === 'starting';
+
+	if (isQueued) {
+		return <OngoingDuration since={deploy.queuedAt} describe={messages.waiting} />;
+	}
+	if (isRunning) {
+		return <OngoingDuration since={deploy.startedAt} describe={messages.running} />;
+	}
+
+	// A deploy replaced or interrupted before the agent took it never started.
+	const hasRun = deploy.startedAt > 0 && deploy.finishedAt >= deploy.startedAt;
+	if (!hasRun) {
+		return null;
+	}
+
+	const took = formatDuration((deploy.finishedAt - deploy.startedAt) * 1000);
+	return <span> · {messages.took(took)}</span>;
+}
+
+type OngoingDurationProps = {
+	/** Seconds since the epoch, as the API sends it. */
+	since: number;
+	describe: (duration: string) => string;
+};
+
+/** A duration that counts up every second, kept apart so finished rows don't re-render. */
+function OngoingDuration({ since, describe }: OngoingDurationProps) {
+	const now = useNow();
+	const elapsed = formatDuration(now - since * 1000);
+
+	return <span> · {describe(elapsed)}</span>;
 }
 
 /** What queued a deploy, in words, naming the pusher of a push. */

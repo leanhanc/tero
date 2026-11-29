@@ -348,6 +348,11 @@ export const es: Messages = {
 			},
 			commitNotFetched: 'Todavía no se descargó',
 			showLog: 'Ver registro',
+			duration: {
+				waiting: (duration) => `En espera desde hace ${duration}`,
+				running: (duration) => `En curso desde hace ${duration}`,
+				took: (duration) => `Tardó ${duration}`,
+			},
 		},
 		buildLog: {
 			heading: (deployID) => `Registro de construcción del despliegue ${deployID}`,

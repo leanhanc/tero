@@ -353,6 +353,11 @@ export const en = {
 			},
 			commitNotFetched: 'Not fetched yet',
 			showLog: 'Show log',
+			duration: {
+				waiting: (duration: string) => `Waiting for ${duration}`,
+				running: (duration: string) => `Running for ${duration}`,
+				took: (duration: string) => `Took ${duration}`,
+			},
 		},
 		buildLog: {
 			heading: (deployID: number) => `Build log of deploy ${deployID}`,
