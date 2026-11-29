@@ -9,7 +9,7 @@ Implements all of slice 7: the new capability `rollback` and this change's delta
 
 - [x] 1.1 e2e: send requests in a loop through the app's HTTPS address during a redeploy and count every answer. Covers `deployments: Requests during a deploy`. If any request fails, fix the switch before going on
   - [x] It failed on Ubuntu 24.04 (a TLS handshake dropped by Caddy's reload); the switch now swaps an in-memory upstream with no reload, retries refused connections and drains the old release for 5 seconds
-  - [ ] Green on all four EC2 servers
+  - [x] Green on all four EC2 servers
 - [x] 1.2 Return `startedAt` from the deploys API and show the duration, counting up while running, in `deploy-list.tsx` (English and Spanish, markup only). Covers `deployments: View history`, `Deploy in progress`
 
 ## 2. Keep images and prune them
