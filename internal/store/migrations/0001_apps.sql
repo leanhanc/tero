@@ -48,7 +48,9 @@ CREATE TABLE deploys (
 	commit_sha     TEXT    NOT NULL DEFAULT '',
 	commit_message TEXT    NOT NULL DEFAULT '',
 	trigger_type   TEXT    NOT NULL DEFAULT 'manual'
-		CHECK (trigger_type IN ('create', 'manual', 'push', 'poll', 'variables')),
+		CHECK (trigger_type IN ('create', 'manual', 'push', 'poll', 'variables', 'rollback')),
+	-- The deploy a rollback starts the image of, or 0.
+	rollback_of    INTEGER NOT NULL DEFAULT 0 CHECK (rollback_of >= 0),
 	needs_build    INTEGER NOT NULL DEFAULT 1 CHECK (needs_build IN (0, 1)),
 	pending_through INTEGER NOT NULL DEFAULT 0,
 	pushed_by      TEXT    NOT NULL DEFAULT '',

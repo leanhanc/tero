@@ -11,6 +11,7 @@ import (
 	"github.com/leanhanc/tero/internal/containers"
 	"github.com/leanhanc/tero/internal/github"
 	"github.com/leanhanc/tero/internal/githubapp"
+	"github.com/leanhanc/tero/internal/keys"
 	"github.com/leanhanc/tero/internal/source"
 	"github.com/leanhanc/tero/internal/store"
 )
@@ -134,5 +135,27 @@ func TestUninstalledAppIsTheAdminsToAct(t *testing.T) {
 	reason, isActionable := actionableReason(err)
 	if !isActionable || reason != githubapp.ErrNotInstalled.Error() {
 		t.Fatalf("actionableReason = %q, %v, want the message to install the App", reason, isActionable)
+	}
+}
+
+// rollback: Repository renamed on GitHub, Built from another source
+func TestRollbackMatchesTheRepositoryByID(t *testing.T) {
+	appSource := keys.AppSource{Repository: "https://github.com/o/new-name", Branch: "main", RootDirectory: "api", RepositoryID: 7}
+	cases := map[string]struct {
+		image  keys.AppSource
+		isSame bool
+	}{
+		"renamed since":      {keys.AppSource{Repository: "https://github.com/o/old-name", Branch: "main", RootDirectory: "api", RepositoryID: 7}, true},
+		"another repository": {keys.AppSource{Repository: "https://github.com/o/new-name", Branch: "main", RootDirectory: "api", RepositoryID: 8}, false},
+		"another branch":     {keys.AppSource{Repository: "https://github.com/o/new-name", Branch: "dev", RootDirectory: "api", RepositoryID: 7}, false},
+		"another folder":     {keys.AppSource{Repository: "https://github.com/o/new-name", Branch: "main", RootDirectory: "", RepositoryID: 7}, false},
+		"no repository id":   {keys.AppSource{Repository: "https://github.com/o/new-name", Branch: "main", RootDirectory: "api"}, false},
+		"no label":           {keys.AppSource{}, false},
+	}
+
+	for name, c := range cases {
+		if got := isSameRelease(c.image, appSource); got != c.isSame {
+			t.Errorf("%s: got %v, want %v", name, got, c.isSame)
+		}
 	}
 }

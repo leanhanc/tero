@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -149,6 +150,17 @@ func IsAppImage(appName, image string) bool {
 	}
 
 	return strings.Trim(tag, "0123456789") == ""
+}
+
+// ImageExists reports whether Podman's store still has image.
+func ImageExists(ctx context.Context, image string) (bool, error) {
+	_, err := podman.Run(ctx, "image", "exists", image)
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+
+	return err == nil, err
 }
 
 // ImageSource is the source the agent recorded in image when it built it. An

@@ -92,6 +92,9 @@ type fakeGitHub struct {
 	nextOwner          account
 	installation       installationState
 	publicRepositories []publicRepository
+	// privateName is the fixtures' repository's name, which a rename on
+	// GitHub changes. The id stays.
+	privateName        string
 	deliveries         []delivery
 	deliveryListings   int
 	redeliveryRequests []int64
@@ -106,9 +109,10 @@ func main() {
 	flag.Parse()
 
 	fake := &fakeGitHub{
-		webhookURL: *webhookURL,
-		webhooks:   webhookClient(*webhookAddress),
-		nextOwner:  account{Login: "leanhanc", Type: "User"},
+		webhookURL:  *webhookURL,
+		webhooks:    webhookClient(*webhookAddress),
+		nextOwner:   account{Login: "leanhanc", Type: "User"},
+		privateName: "tero",
 	}
 
 	mux := http.NewServeMux()
@@ -125,6 +129,7 @@ func main() {
 	mux.HandleFunc("POST /e2e/installation", fake.setInstallation)
 	mux.HandleFunc("POST /e2e/public", fake.setPublicRepository)
 	mux.HandleFunc("POST /e2e/deliveries", fake.recordDelivery)
+	mux.HandleFunc("POST /e2e/rename", fake.renamePrivateRepository)
 
 	log.Fatal(http.ListenAndServe(*listen, mux))
 }
@@ -296,14 +301,44 @@ func (f *fakeGitHub) revoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeGitHub) repositories(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{privateRepository()}})
+	writeJSON(w, http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{f.privateRepository()}})
 }
 
-func privateRepository() map[string]any {
+func (f *fakeGitHub) privateRepository() map[string]any {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+
 	return map[string]any{
-		"id": repositoryID, "name": "tero", "owner": account{Login: "leanhanc", Type: "User"},
+		"id": repositoryID, "name": f.privateName, "owner": account{Login: "leanhanc", Type: "User"},
 		"private": true, "default_branch": "main",
 	}
+}
+
+// isPrivateRepository reports whether owner/name leads to the fixtures'
+// repository: GitHub keeps answering for a repository's earlier name after a
+// rename.
+func (f *fakeGitHub) isPrivateRepository(owner, name string) bool {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+
+	return owner == "leanhanc" && (name == "tero" || name == f.privateName)
+}
+
+// renamePrivateRepository renames the fixtures' repository, as its owner can
+// on github.com.
+func (f *fakeGitHub) renamePrivateRepository(w http.ResponseWriter, r *http.Request) {
+	var rename struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&rename); err != nil || rename.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "a name is needed"})
+		return
+	}
+
+	f.mutex.Lock()
+	f.privateName = rename.Name
+	f.mutex.Unlock()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // repository answers the agent's lookup of a repository's id: the private
@@ -312,12 +347,12 @@ func privateRepository() map[string]any {
 // until they are gone.
 func (f *fakeGitHub) repository(w http.ResponseWriter, r *http.Request) {
 	owner, name := r.PathValue("owner"), r.PathValue("repo")
-	if owner == "leanhanc" && name == "tero" {
+	if f.isPrivateRepository(owner, name) {
 		if !f.hasLiveInstallationToken(r) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 			return
 		}
-		writeJSON(w, http.StatusOK, privateRepository())
+		writeJSON(w, http.StatusOK, f.privateRepository())
 		return
 	}
 

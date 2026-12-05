@@ -295,6 +295,55 @@ describe('apps', () => {
 		vi.useRealTimers();
 	});
 
+	// rollback: Roll back to a previous release, Image no longer kept
+	it('rolls back to a kept release after confirming, and says why others cannot', async () => {
+		openAt('/apps/api?tab=deploys');
+		const finished = { ...failedApp.deploys[0], reason: '', failedStep: '', rollbackOf: 0 };
+		const live = { ...finished, id: 9, state: 'live', commitSha: '9999999999999999', canRollBack: false, rollbackBlocker: 'live' };
+		const kept = { ...finished, id: 8, state: 'superseded', commitSha: '8888888888888888', canRollBack: true, rollbackBlocker: '' };
+		const pruned = { ...finished, id: 7, state: 'superseded', canRollBack: false, rollbackBlocker: 'imageRemoved' };
+		const rollback = { ...finished, id: 10, state: 'live', trigger: 'rollback', rollbackOf: 8, commitSha: '8888888888888888', canRollBack: false, rollbackBlocker: 'live' };
+		const supersededLive = { ...live, state: 'superseded', canRollBack: true, rollbackBlocker: '' };
+		const calls = mockAPI({
+			'/api/state': [loggedIn],
+			'/api/apps/api': [
+				{ status: 200, body: { ...failedApp, deploys: [live, kept, pruned] } },
+				{ status: 200, body: { ...failedApp, deploys: [rollback, supersededLive, kept, pruned] } },
+			],
+			'/api/apps/api/deploys/8/rollback': [{ status: 202 }],
+		});
+		mockEventSource([]);
+		render(<App />);
+
+		expect(await screen.findByText("Its image is no longer kept, so it can't be rolled back to.")).toBeTruthy();
+		expect(screen.getAllByRole('button', { name: 'Roll back' })).toHaveLength(1);
+		await userEvent.click(screen.getByRole('button', { name: 'Roll back' }));
+		expect(calls.some((call) => call.path.endsWith('/rollback'))).toBe(false);
+		await userEvent.click(screen.getByRole('button', { name: 'Roll back now' }));
+
+		expect(await screen.findByText('Rollback to deploy 8')).toBeTruthy();
+		expect(screen.getByText('This app is rolled back to 888888888888. The next push or redeploy replaces it.')).toBeTruthy();
+		expect(calls.filter((call) => call.path === '/api/apps/api/deploys/8/rollback')).toHaveLength(1);
+	});
+
+	// rollback: Deploy in progress
+	it('shows why a rollback was refused', async () => {
+		openAt('/apps/api?tab=deploys');
+		const kept = { ...failedApp.deploys[0], id: 8, state: 'superseded', reason: '', failedStep: '', canRollBack: true, rollbackBlocker: '', rollbackOf: 0 };
+		mockAPI({
+			'/api/state': [loggedIn],
+			'/api/apps/api': [{ status: 200, body: { ...failedApp, deploys: [kept] } }],
+			'/api/apps/api/deploys/8/rollback': [{ status: 409, body: { error: 'A deploy is in progress. Wait for it to finish, then roll back' } }],
+		});
+		mockEventSource([]);
+		render(<App />);
+
+		await userEvent.click(await screen.findByRole('button', { name: 'Roll back' }));
+		await userEvent.click(screen.getByRole('button', { name: 'Roll back now' }));
+
+		expect((await screen.findByRole('alert')).textContent).toContain('A deploy is in progress');
+	});
+
 	it('turns off deploy on push and keeps the other setting', async () => {
 		openAt('/apps/api?tab=settings');
 		const calls = mockAPI({

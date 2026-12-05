@@ -22,11 +22,13 @@ Implements all of slice 7: the new capability `rollback` and this change's delta
 
 ## 3. Rollback for apps with no variables
 
-- [ ] 3.1 `0001_apps.sql`: `rollback` in `trigger_type`, `rollback_of` on `deploys`. `deploys.EnqueueRollback`, refused while a deploy is queued or running
-- [ ] 3.2 Record GitHub's repository id in every image's `tero.source` label, for apps without variables too
-- [ ] 3.3 Pipeline: a rollback skips fetch and build, copies the target's image, commit and message, re-checks the target (same app, successful, `IsAppImage`, image present, `tero.source` with the approved source's repository id, branch and folder) and runs the existing start, check, promote and retire path. Covers `rollback: Roll back to a previous release`, `Failed rollback`, `No build`, `Image swapped in the database`, `Built from another source`, `Repository renamed on GitHub`
-- [ ] 3.4 `POST /api/apps/{name}/deploys/{id}/rollback`, the rollback action in the history and the "rolled back" notice on the app page (markup only). Covers `rollback: Deploy in progress`, `Image no longer kept`, `Push after a rollback`, `Rollback of an app with no variables`
-- [ ] 3.5 e2e for this part, with a rename through the fake GitHub on EC2
+- [x] 3.1 `0001_apps.sql`: `rollback` in `trigger_type`, `rollback_of` on `deploys`. `deploys.EnqueueRollback`, refused while a deploy is queued or running
+- [x] 3.2 Record GitHub's repository id in every image's `tero.source` label, for apps without variables too
+- [x] 3.3 Pipeline: a rollback skips fetch and build, copies the target's image, commit and message, re-checks the target (same app, successful, `IsAppImage`, image present, `tero.source` with the approved source's repository id, branch and folder) and runs the existing start, check, promote and retire path. Covers `rollback: Roll back to a previous release`, `Failed rollback`, `No build`, `Image swapped in the database`, `Built from another source`, `Repository renamed on GitHub`
+  - [x] Until part 4, the dashboard and the agent refuse a rollback of an app with variables, and the agent also refuses one whose key service answer has values. A rollback leaves changes saved since pending
+- [x] 3.4 `POST /api/apps/{name}/deploys/{id}/rollback`, the rollback action in the history and the "rolled back" notice on the app page (markup only). Covers `rollback: Deploy in progress`, `Image no longer kept`, `Push after a rollback`, `Rollback of an app with no variables`
+  - [x] The dashboard can't read image labels, so it gives no "another source" reason: the dashboard can't change an app's repository, branch or folder, and only a rewritten database names such a release, which the agent refuses
+- [x] 3.5 e2e for this part, with a rename through the fake GitHub on EC2. `Failed rollback` isn't in e2e: a kept release already passed its start check once, and a failing one takes the same path as a failed restart
 
 ## 4. Rollback with the values it ran with
 

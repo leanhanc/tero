@@ -37,6 +37,8 @@ type Deploy struct {
 	// NeedsBuild is false for a deploy that restarts the live image with new
 	// values. It only changes how much work a deploy does.
 	NeedsBuild bool
+	// RollbackOf is the deploy whose image a rollback starts, or 0.
+	RollbackOf int64
 }
 
 // TriggerType is what queued a deploy.
@@ -49,6 +51,8 @@ const (
 	TriggerPoll   TriggerType = "poll"
 	// TriggerVariables applies saved changes when the admin redeploys them.
 	TriggerVariables TriggerType = "variables"
+	// TriggerRollback starts an earlier release's kept image.
+	TriggerRollback TriggerType = "rollback"
 )
 
 // Trigger is what queued a deploy. PushedBy and RequestedSHA are set for a
@@ -65,7 +69,8 @@ type Trigger struct {
 // When the app already has a deploy queued, that one takes the newer
 // trigger instead, and its id is returned. A queued deploy that needs a build
 // keeps needing one and keeps its trigger when a trigger that skips the build
-// arrives, so applying saved changes can't cancel a queued push.
+// arrives, so applying saved changes can't cancel a queued push. A queued
+// rollback becomes a deploy of the branch.
 func Enqueue(ctx context.Context, db *sql.DB, appID int64, trigger Trigger, now time.Time) (int64, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -86,7 +91,7 @@ func Enqueue(ctx context.Context, db *sql.DB, appID int64, trigger Trigger, now 
 	}
 	if isAlreadyQueued {
 		_, err = tx.ExecContext(ctx,
-			"UPDATE deploys SET trigger_type = ?, pushed_by = ?, requested_sha = ?, needs_build = ? WHERE id = ?",
+			"UPDATE deploys SET trigger_type = ?, pushed_by = ?, requested_sha = ?, needs_build = ?, rollback_of = 0 WHERE id = ?",
 			string(trigger.Type), trigger.PushedBy, trigger.RequestedSHA, !trigger.SkipsBuild, queuedID)
 		if err != nil {
 			return 0, fmt.Errorf("update the queued deploy: %w", err)
@@ -99,6 +104,60 @@ func Enqueue(ctx context.Context, db *sql.DB, appID int64, trigger Trigger, now 
 		appID, string(trigger.Type), trigger.PushedBy, trigger.RequestedSHA, !trigger.SkipsBuild, now.Unix())
 	if err != nil {
 		return 0, fmt.Errorf("queue the deploy: %w", err)
+	}
+	deployID, err := result.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+
+	return deployID, tx.Commit()
+}
+
+// ErrDeployInProgress means the app has a deploy queued, building or starting.
+var ErrDeployInProgress = errors.New("A deploy is in progress. Wait for it to finish, then roll back")
+
+// ErrCannotRollBack means the deploy isn't an earlier release of the app whose
+// image is still kept.
+var ErrCannotRollBack = errors.New("This deploy can't be rolled back to: only an earlier release whose image is still kept can")
+
+// EnqueueRollback queues a deploy that starts the image of the app's earlier
+// release targetID, and returns its id. It is refused while the app has a deploy
+// in progress: a rollback is chosen from the history, and replacing a queued
+// push would surprise the admin. The agent checks the target again.
+func EnqueueRollback(ctx context.Context, db *sql.DB, appID, targetID int64, now time.Time) (int64, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var hasDeployInProgress bool
+	err = tx.QueryRowContext(ctx,
+		"SELECT EXISTS (SELECT 1 FROM deploys WHERE app_id = ? AND state IN ('queued', 'building', 'starting'))", appID).
+		Scan(&hasDeployInProgress)
+	if err != nil {
+		return 0, err
+	}
+	if hasDeployInProgress {
+		return 0, ErrDeployInProgress
+	}
+
+	var isKeptRelease bool
+	err = tx.QueryRowContext(ctx,
+		"SELECT EXISTS (SELECT 1 FROM deploys WHERE id = ? AND app_id = ? AND state = 'superseded' AND image != '' AND image_kept = 1)",
+		targetID, appID).Scan(&isKeptRelease)
+	if err != nil {
+		return 0, err
+	}
+	if !isKeptRelease {
+		return 0, ErrCannotRollBack
+	}
+
+	result, err := tx.ExecContext(ctx,
+		"INSERT INTO deploys (app_id, trigger_type, needs_build, rollback_of, queued_at) VALUES (?, ?, 0, ?, ?)",
+		appID, string(TriggerRollback), targetID, now.Unix())
+	if err != nil {
+		return 0, fmt.Errorf("queue the rollback: %w", err)
 	}
 	deployID, err := result.LastInsertId()
 	if err != nil {
@@ -136,8 +195,8 @@ func ClaimNext(ctx context.Context, db *sql.DB, now time.Time) (Deploy, bool, er
 	}
 
 	deploy := Deploy{State: Building}
-	err = tx.QueryRowContext(ctx, "SELECT id, app_id, needs_build FROM deploys WHERE state = 'queued' ORDER BY id LIMIT 1").
-		Scan(&deploy.ID, &deploy.AppID, &deploy.NeedsBuild)
+	err = tx.QueryRowContext(ctx, "SELECT id, app_id, needs_build, rollback_of FROM deploys WHERE state = 'queued' ORDER BY id LIMIT 1").
+		Scan(&deploy.ID, &deploy.AppID, &deploy.NeedsBuild, &deploy.RollbackOf)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Deploy{}, false, nil
 	}
@@ -280,7 +339,8 @@ func IsSettledLive(ctx context.Context, db *sql.DB, deployID int64) (bool, error
 }
 
 // Promote makes the deploy live and the app's previous live deploy
-// superseded, in one transaction so the app never has two or none.
+// superseded, in one transaction so the app never has two or none. A rollback
+// runs an earlier release, so it leaves the changes saved since then pending.
 func Promote(ctx context.Context, db *sql.DB, deployID int64, now time.Time) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -301,7 +361,8 @@ func Promote(ctx context.Context, db *sql.DB, deployID int64, now time.Time) err
 		DELETE FROM app_pending_changes
 		WHERE app_id = (SELECT app_id FROM deploys WHERE id = ?)
 			AND id <= (SELECT pending_through FROM deploys WHERE id = ?)
-			AND (touches_build = 0 OR (SELECT needs_build FROM deploys WHERE id = ?) = 1)`, deployID, deployID, deployID)
+			AND (touches_build = 0 OR (SELECT needs_build FROM deploys WHERE id = ?) = 1)
+			AND (SELECT rollback_of FROM deploys WHERE id = ?) = 0`, deployID, deployID, deployID, deployID)
 	if err != nil {
 		return err
 	}
@@ -325,6 +386,30 @@ func ReuseRelease(ctx context.Context, db *sql.DB, deployID, releaseID int64) er
 			(SELECT image, image_kept, commit_sha, commit_message FROM deploys WHERE id = ?)
 		WHERE id = ?`, releaseID, deployID)
 	return err
+}
+
+// RollbackTarget is the row a rollback names, as stored. The agent checks every
+// field: the dashboard can write it.
+type RollbackTarget struct {
+	AppID         int64
+	State         State
+	Image         string
+	IsImageKept   bool
+	CommitSHA     string
+	CommitMessage string
+}
+
+// LoadRollbackTarget returns the deploy a rollback starts the image of.
+func LoadRollbackTarget(ctx context.Context, db *sql.DB, deployID int64) (RollbackTarget, bool, error) {
+	var target RollbackTarget
+	err := db.QueryRowContext(ctx,
+		"SELECT app_id, state, image, image_kept, commit_sha, commit_message FROM deploys WHERE id = ?", deployID).
+		Scan(&target.AppID, &target.State, &target.Image, &target.IsImageKept, &target.CommitSHA, &target.CommitMessage)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RollbackTarget{}, false, nil
+	}
+
+	return target, err == nil, err
 }
 
 // RecordStartProblem records why the agent can't start an app's live release,

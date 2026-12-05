@@ -250,4 +250,3 @@ func removeLeftovers(ctx context.Context, db *sql.DB) error {
 
 	return retention.Prune(ctx, db)
 }
-

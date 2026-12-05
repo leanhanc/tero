@@ -83,6 +83,7 @@ function AppDetails({ app, onChange }: { app: AppDetail; onChange: () => void })
 		<>
 			<AppHeader app={app} onRedeploy={onChange} />
 			<AppProblems app={app} />
+			<RolledBackNotice app={app} />
 			<PendingChanges app={app} onRedeploy={onChange} />
 			<Tabs label={app.displayName} tabs={tabs} selected={tab} onSelect={setTab} />
 			<TabPanel id={tab}>
@@ -91,7 +92,13 @@ function AppDetails({ app, onChange }: { app: AppDetail; onChange: () => void })
 				)}
 				{tab === 'deploys' && (
 					<>
-						<DeployList deploys={app.deploys} shownDeployID={shownDeploy?.id} onSelect={setSelectedDeployID} />
+						<DeployList
+							appName={app.name}
+							deploys={app.deploys}
+							shownDeployID={shownDeploy?.id}
+							onSelect={setSelectedDeployID}
+							onRollBack={onChange}
+						/>
 						{shownDeploy && <BuildLog key={shownDeploy.id} deploy={shownDeploy} />}
 					</>
 				)}
@@ -115,6 +122,27 @@ function AppProblems({ app }: { app: AppDetail }) {
 			</div>
 		</div>
 	));
+}
+
+/** Says the live release is a rollback, and what replaces it. */
+function RolledBackNotice({ app }: { app: AppDetail }) {
+	const messages = useMessages().app.deploys.rolledBack;
+	const liveDeploy = app.deploys.find((deploy) => deploy.state === 'live');
+	const isRolledBack = liveDeploy?.trigger === 'rollback';
+
+	if (!liveDeploy || !isRolledBack) {
+		return null;
+	}
+
+	const commit = liveDeploy.commitSha.slice(0, 12);
+	const notice = app.deployOnPush ? messages.withPush(commit) : messages.withoutPush(commit);
+	return (
+		<div className="t-note" role="status">
+			<div>
+				<p>{notice}</p>
+			</div>
+		</div>
+	);
 }
 
 function AppSettings({ app, onChange }: { app: AppDetail; onChange: () => void }) {

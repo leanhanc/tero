@@ -79,6 +79,7 @@ func testGitHub(t *testing.T) {
 
 	t.Run("setup: only the private app deploys on push", testOnlyPrivateAppOnPush)
 	t.Run("deployments: Deploy on push turned off", testDeployOnPushOff)
+	t.Run("rollback: Repository renamed on GitHub", testRollbackAfterRename)
 	t.Run("github-connection: Push while the server was down / Several missed pushes / Delivery already handled", testMissedPushesRedelivered)
 	t.Run("github-connection: New commit on a public repository / No change / Repository gone", testPolling)
 	t.Run("github-connection: Disconnect / Reconnect / Installation removed on GitHub", testDisconnectAndReconnect)
@@ -216,9 +217,63 @@ func testPushWebhook(t *testing.T) {
 
 // pushPayload is the part of a push webhook to main that Tero reads.
 func pushPayload(repositoryID int64, after, sender string) []byte {
+	return namedPushPayload(repositoryID, "tero", after, sender)
+}
+
+// namedPushPayload is a push to main of the repository as GitHub names it now.
+func namedPushPayload(repositoryID int64, name, after, sender string) []byte {
 	return []byte(fmt.Sprintf(`{"ref":"refs/heads/main","after":"%s","deleted":false,`+
-		`"repository":{"id":%d,"name":"tero","owner":{"login":"leanhanc"}},"sender":{"login":"%s"}}`,
-		after, repositoryID, sender))
+		`"repository":{"id":%d,"name":"%s","owner":{"login":"leanhanc"}},"sender":{"login":"%s"}}`,
+		after, repositoryID, name, sender))
+}
+
+// testRollbackAfterRename renames the fixtures' repository on GitHub, deploys
+// it under its new name, and rolls back to a release built under the old one.
+func testRollbackAfterRename(t *testing.T) {
+	redeploy(t, privateApp)
+	var target int64
+	for _, deploy := range getApp(t, privateApp).Deploys {
+		if deploy.RollbackBlocker == "" {
+			target = deploy.ID
+			break
+		}
+	}
+	if target == 0 {
+		t.Fatal("no earlier release to roll back to")
+	}
+
+	renameFixtures(t, "tero-renamed", 150)
+	defer renameFixtures(t, "tero", 151)
+	assertContains(t, getDashboard(t, "admin", "/api/apps/"+privateApp).body, `"repository":"https://github.com/leanhanc/tero-renamed"`)
+
+	rollBack(t, privateApp, target)
+	rollback := waitForDeploy(t, privateApp).Deploys[0]
+	if rollback.State != "live" || rollback.RollbackOf != target {
+		t.Fatalf("rollback after a rename = %s (of %d): %s, want live, of %d", rollback.State, rollback.RollbackOf, rollback.Reason, target)
+	}
+	waitUntil(t, 30*time.Second, func() bool {
+		return strings.Contains(fetchApp(t, privateApp, "/").output, "tero fixture npm on node")
+	})
+}
+
+// renameFixtures renames the fixtures' repository on the fake GitHub, and
+// pushes under the new name, which Tero follows and deploys.
+func renameFixtures(t *testing.T, name string, delivery int) {
+	t.Helper()
+	if name != "tero" {
+		must(t, "ln -sfn tero.git /opt/tero-e2e/repos/leanhanc/"+name+".git")
+	}
+	postFakeGitHub(t, "/e2e/rename", map[string]string{"name": name})
+
+	state := fakeGitHub(t)
+	body := namedPushPayload(state.RepositoryID, name, strings.Repeat("d", 40), "e2e-renamer")
+	if got := sendWebhook(t, "push", deliveryGUID(delivery), signWebhook(state.WebhookSecret, body), body); got != 202 {
+		t.Fatalf("push after renaming to %s = %d, want 202", name, got)
+	}
+	time.Sleep(2 * time.Second)
+	if deploy := waitForPushApp(t, privateApp).Deploys[0]; deploy.State != "live" {
+		t.Fatalf("deploy after renaming to %s = %s: %s", name, deploy.State, deploy.Reason)
+	}
 }
 
 func testEveryTokenRevoked(t *testing.T) {

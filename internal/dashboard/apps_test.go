@@ -206,6 +206,60 @@ func TestDeploysSayWhetherTheyCanBeRolledBackTo(t *testing.T) {
 	}
 }
 
+// rollback: Roll back to a previous release, Deploy in progress, Image no
+// longer kept
+func TestRollbackQueuesADeployOrSaysWhyNot(t *testing.T) {
+	d := newTestDashboard(t)
+	session := d.setUp(t)
+	d.insertApp(t, "api", "superseded")
+	d.db.Exec("UPDATE deploys SET image = 'localhost/tero/api:deploy-1', image_kept = 1 WHERE id = 1")
+	d.db.Exec("INSERT INTO deploys (app_id, state, image, image_kept, queued_at) VALUES (1, 'live', 'localhost/tero/api:deploy-2', 1, 1)")
+
+	if response := d.post("/api/apps/api/deploys/2/rollback", map[string]any{}, session); response.Code != http.StatusConflict {
+		t.Errorf("rollback to the live deploy = %d, want 409", response.Code)
+	}
+	if response := d.post("/api/apps/nope/deploys/1/rollback", map[string]any{}, session); response.Code != http.StatusNotFound {
+		t.Errorf("rollback of an unknown app = %d, want 404", response.Code)
+	}
+	if response := d.post("/api/apps/api/deploys/1/rollback", map[string]any{}); response.Code != http.StatusUnauthorized {
+		t.Errorf("rollback without a session = %d, want 401", response.Code)
+	}
+
+	if response := d.post("/api/apps/api/deploys/1/rollback", map[string]any{}, session); response.Code != http.StatusAccepted {
+		t.Fatalf("rollback = %d %s, want 202", response.Code, response.Body)
+	}
+	var trigger string
+	var rollbackOf int64
+	d.db.QueryRow("SELECT trigger_type, rollback_of FROM deploys WHERE state = 'queued'").Scan(&trigger, &rollbackOf)
+	if trigger != "rollback" || rollbackOf != 1 {
+		t.Errorf("queued %q of %d, want a rollback of deploy 1", trigger, rollbackOf)
+	}
+
+	again := d.post("/api/apps/api/deploys/1/rollback", map[string]any{}, session)
+	if again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), "in progress") {
+		t.Errorf("rollback while one is queued = %d %s, want 409 saying a deploy is in progress", again.Code, again.Body)
+	}
+}
+
+// Rollback with values comes later: apps with variables can't roll back yet.
+func TestAppsWithVariablesCantRollBackYet(t *testing.T) {
+	d := newTestDashboard(t)
+	session := d.setUp(t)
+	d.insertApp(t, "api", "superseded")
+	d.db.Exec("UPDATE deploys SET image = 'localhost/tero/api:deploy-1', image_kept = 1 WHERE id = 1")
+	d.db.Exec("INSERT INTO deploys (app_id, state, image, image_kept, queued_at) VALUES (1, 'live', 'localhost/tero/api:deploy-2', 1, 1)")
+	d.db.Exec("UPDATE apps SET has_variables = 1")
+
+	if response := d.post("/api/apps/api/deploys/1/rollback", map[string]any{}, session); response.Code != http.StatusConflict {
+		t.Errorf("rollback = %d, want 409", response.Code)
+	}
+	var detail struct{ Deploys []map[string]any }
+	json.Unmarshal(d.get("/api/apps/api", session).Body.Bytes(), &detail)
+	if blocker := detail.Deploys[1]["rollbackBlocker"]; blocker != "hasVariables" {
+		t.Errorf("blocker = %v, want hasVariables", blocker)
+	}
+}
+
 func TestListAndGetApps(t *testing.T) {
 	d := newTestDashboard(t)
 	session := d.setUp(t)

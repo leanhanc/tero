@@ -365,3 +365,128 @@ func TestFailLiveReleasesLeavesOtherDeploysAlone(t *testing.T) {
 		t.Errorf("live releases after = %v, %v", releases, err)
 	}
 }
+
+// insertRelease adds a finished deploy with its image kept.
+func insertRelease(t *testing.T, db *sql.DB, appID int64, state State, image string) int64 {
+	t.Helper()
+
+	result, err := db.Exec(
+		"INSERT INTO deploys (app_id, state, image, image_kept, commit_sha, queued_at) VALUES (?, ?, ?, 1, 'sha-' || ?, 1)",
+		appID, string(state), image, image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return deployID
+}
+
+// rollback: Roll back to a previous release
+func TestEnqueueRollbackQueuesARestartOfTheTarget(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t, "api")
+	target := insertRelease(t, db, 1, Superseded, "localhost/tero/api:deploy-1")
+	insertRelease(t, db, 1, Live, "localhost/tero/api:deploy-2")
+
+	deployID, err := EnqueueRollback(ctx, db, 1, target, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deploy, isClaimed, err := ClaimNext(ctx, db, testNow)
+	if err != nil || !isClaimed {
+		t.Fatalf("claim: %v %v", isClaimed, err)
+	}
+	if deploy.ID != deployID || deploy.RollbackOf != target || deploy.NeedsBuild {
+		t.Errorf("claimed %+v, want deploy %d rolling back to %d with no build", deploy, deployID, target)
+	}
+
+	var trigger string
+	if err := db.QueryRow("SELECT trigger_type FROM deploys WHERE id = ?", deployID).Scan(&trigger); err != nil {
+		t.Fatal(err)
+	}
+	if trigger != string(TriggerRollback) {
+		t.Errorf("trigger = %q", trigger)
+	}
+}
+
+// rollback: Deploy in progress, Image no longer kept
+func TestEnqueueRollbackRefusals(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t, "api", "web")
+	kept := insertRelease(t, db, 1, Superseded, "localhost/tero/api:deploy-1")
+	pruned := insertRelease(t, db, 1, Superseded, "localhost/tero/api:deploy-2")
+	failed := insertRelease(t, db, 1, Failed, "localhost/tero/api:deploy-3")
+	live := insertRelease(t, db, 1, Live, "localhost/tero/api:deploy-4")
+	otherApp := insertRelease(t, db, 2, Superseded, "localhost/tero/web:deploy-5")
+	if err := MarkImageRemoved(ctx, db, "localhost/tero/api:deploy-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, targetID := range map[string]int64{"pruned": pruned, "failed": failed, "live": live, "another app's": otherApp, "unknown": 999} {
+		if _, err := EnqueueRollback(ctx, db, 1, targetID, testNow); err != ErrCannotRollBack {
+			t.Errorf("rollback to the %s deploy: got %v, want ErrCannotRollBack", name, err)
+		}
+	}
+
+	mustEnqueue(t, db, 1)
+	if _, err := EnqueueRollback(ctx, db, 1, kept, testNow); err != ErrDeployInProgress {
+		t.Errorf("rollback with a deploy queued: got %v, want ErrDeployInProgress", err)
+	}
+}
+
+// rollback: Push after a rollback. A push takes over a queued rollback.
+func TestPushReplacesAQueuedRollback(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t, "api")
+	target := insertRelease(t, db, 1, Superseded, "localhost/tero/api:deploy-1")
+	insertRelease(t, db, 1, Live, "localhost/tero/api:deploy-2")
+	rollbackID, err := EnqueueRollback(ctx, db, 1, target, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pushID, err := Enqueue(ctx, db, 1, Trigger{Type: TriggerPush}, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deploy, _, err := ClaimNext(ctx, db, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pushID != rollbackID || deploy.RollbackOf != 0 || !deploy.NeedsBuild {
+		t.Errorf("claimed %+v, want the queued deploy as a build", deploy)
+	}
+}
+
+// rollback: Rollback after a variable change. Changes saved since stay pending.
+func TestRollbackLeavesChangesPending(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t, "api")
+	target := insertRelease(t, db, 1, Superseded, "localhost/tero/api:deploy-1")
+	insertRelease(t, db, 1, Live, "localhost/tero/api:deploy-2")
+	if _, err := db.Exec("INSERT INTO app_pending_changes (app_id, name, touches_build) VALUES (1, 'RUN', 0)"); err != nil {
+		t.Fatal(err)
+	}
+
+	deployID, err := EnqueueRollback(ctx, db, 1, target, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ClaimNext(ctx, db, testNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := Promote(ctx, db, deployID, testNow); err != nil {
+		t.Fatal(err)
+	}
+
+	var pending int
+	if err := db.QueryRow("SELECT count(*) FROM app_pending_changes").Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 1 {
+		t.Errorf("pending after a rollback = %d, want 1", pending)
+	}
+}

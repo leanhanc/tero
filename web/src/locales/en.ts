@@ -358,6 +358,7 @@ export const en = {
 				pushBy: (login: string) => `A push by ${login}`,
 				poll: 'A new commit on the branch',
 				variables: 'Redeploying saved variables',
+				rollback: (deployID: number) => `Rollback to deploy ${deployID}`,
 			},
 			commitNotFetched: 'Not fetched yet',
 			showLog: 'Show log',
@@ -365,6 +366,22 @@ export const en = {
 				waiting: (duration: string) => `Waiting for ${duration}`,
 				running: (duration: string) => `Running for ${duration}`,
 				took: (duration: string) => `Took ${duration}`,
+			},
+			rollback: {
+				submit: 'Roll back',
+				confirm: 'Roll back to this release?',
+				explanation: 'Tero starts this release again with no build, and moves traffic to it once it answers.',
+				confirmSubmit: 'Roll back now',
+				cancel: 'Cancel',
+				blockers: {
+					imageRemoved: "Its image is no longer kept, so it can't be rolled back to.",
+					deployInProgress: 'A deploy is in progress. Roll back once it finishes.',
+					hasVariables: "Rolling back isn't available yet for apps with variables.",
+				},
+			},
+			rolledBack: {
+				withPush: (commit: string) => `This app is rolled back to ${commit}. The next push or redeploy replaces it.`,
+				withoutPush: (commit: string) => `This app is rolled back to ${commit}. The next redeploy replaces it.`,
 			},
 		},
 		buildLog: {

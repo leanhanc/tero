@@ -26,8 +26,8 @@ export type AppSummary = {
 	pendingChanges: number;
 };
 
-/** What queued a deploy: the app's creation, Redeploy, a push, polling or redeploying saved variables. */
-export type DeployTrigger = 'create' | 'manual' | 'push' | 'poll' | 'variables';
+/** What queued a deploy: the app's creation, Redeploy, a push, polling, redeploying saved variables or a rollback. */
+export type DeployTrigger = 'create' | 'manual' | 'push' | 'poll' | 'variables' | 'rollback';
 
 export type Deploy = {
 	id: number;
@@ -46,10 +46,12 @@ export type Deploy = {
 	/** Whether the app can go back to this deploy; rollbackBlocker says why not when it can't. */
 	canRollBack: boolean;
 	rollbackBlocker: RollbackBlocker;
+	/** The deploy a rollback went back to, 0 for any other deploy. */
+	rollbackOf: number;
 };
 
 /** Why a deploy can't be rolled back to, or empty when it can. */
-export type RollbackBlocker = '' | 'live' | 'notSuccessful' | 'imageRemoved' | 'deployInProgress';
+export type RollbackBlocker = '' | 'live' | 'notSuccessful' | 'imageRemoved' | 'deployInProgress' | 'hasVariables';
 
 /** Settings for the whole server. */
 export type ServerSettings = {
@@ -279,6 +281,11 @@ export function getApp(name: string): Promise<AppDetail> {
 
 export function redeploy(name: string): Promise<void> {
 	return request<void>('POST', `/api/apps/${encodeURIComponent(name)}/deploys`, {});
+}
+
+/** Queues a deploy that starts an earlier release's kept image, with no build. */
+export function rollBack(name: string, deployID: number): Promise<void> {
+	return request<void>('POST', `/api/apps/${encodeURIComponent(name)}/deploys/${deployID}/rollback`, {});
 }
 
 export function getVariables(name: string): Promise<AppVariables> {

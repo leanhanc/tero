@@ -122,9 +122,9 @@ func (p Pipeline) Run(ctx context.Context, deploy deploys.Deploy) error {
 	if err != nil {
 		return p.recordFailure(ctx, deploy.ID, deploys.Building, err, log)
 	}
-	if deployApp.HasVariables {
-		deployApp.Source.RepositoryID = repositoryID
-	}
+	// Every image records the repository's id, which a rollback compares, so
+	// a rename on GitHub keeps earlier releases.
+	deployApp.Source.RepositoryID = repositoryID
 
 	live, hasLive, err := deploys.LiveRelease(ctx, p.DB, deployApp.ID)
 	if err != nil {
@@ -137,17 +137,7 @@ func (p Pipeline) Run(ctx context.Context, deploy deploys.Deploy) error {
 		return fmt.Errorf("app %s's live release names container %q and image %q, which the agent didn't make for it", deployApp.Name, live.Container, live.Image)
 	}
 
-	isRestart, err := p.canRestart(ctx, deploy, deployApp, live, hasLive)
-	if err != nil {
-		return err
-	}
-	image := live.Image
-	if isRestart {
-		fmt.Fprintln(log, "==> Restarting the live image with the saved variables. Nothing to fetch or build")
-		err = deploys.ReuseRelease(ctx, p.DB, deploy.ID, live.DeployID)
-	} else {
-		image, err = p.buildImage(ctx, deploy, deployApp, log)
-	}
+	image, sharesImage, err := p.prepareImage(ctx, deploy, deployApp, live, hasLive, log)
 	if err != nil {
 		return p.recordFailure(ctx, deploy.ID, deploys.Building, err, log)
 	}
@@ -156,8 +146,94 @@ func (p Pipeline) Run(ctx context.Context, deploy deploys.Deploy) error {
 		return err
 	}
 
-	err = p.release(ctx, deploy, deployApp, image, isRestart, live, hasLive, log)
+	err = p.release(ctx, deploy, deployApp, image, sharesImage, live, hasLive, log)
 	return p.recordFailure(ctx, deploy.ID, deploys.Starting, err, log)
+}
+
+// prepareImage returns the image the deploy starts, and whether another
+// release shares it: a rollback starts an earlier release's kept image, a
+// restart the live one, and anything else builds.
+func (p Pipeline) prepareImage(ctx context.Context, deploy deploys.Deploy, deployApp app, live deploys.Release, hasLive bool, log *deploylog.Masker) (string, bool, error) {
+	if deploy.RollbackOf != 0 {
+		image, err := p.rollbackImage(ctx, deploy, deployApp, log)
+		return image, true, err
+	}
+
+	isRestart, err := p.canRestart(ctx, deploy, deployApp, live, hasLive)
+	if err != nil {
+		return "", false, err
+	}
+	if isRestart {
+		fmt.Fprintln(log, "==> Restarting the live image with the saved variables. Nothing to fetch or build")
+		return live.Image, true, deploys.ReuseRelease(ctx, p.DB, deploy.ID, live.DeployID)
+	}
+
+	image, err := p.buildImage(ctx, deploy, deployApp, log)
+	return image, false, err
+}
+
+// errRollbackWithVariables refuses a rollback of an app with variables, which
+// would run the earlier release with today's values.
+var errRollbackWithVariables = build.Failure{Reason: "Rolling back isn't available yet for apps with variables. Nothing was started"}
+
+// errNotKeptRelease means the rollback names a deploy that isn't an earlier
+// release of this app with its image kept.
+var errNotKeptRelease = build.Failure{Reason: "This rollback names a deploy that isn't an earlier release of this app with its image kept. Nothing was started"}
+
+// errImageGone means the rollback's image was removed since it was queued.
+var errImageGone = build.Failure{Reason: "The image of the release this rollback goes back to is no longer kept. Nothing was started"}
+
+// errOtherSource means the rollback's image was built from another repository,
+// branch or folder than the app's.
+var errOtherSource = build.Failure{Reason: "The release this rollback goes back to was built from another repository, branch or folder than this app's. Nothing was started"}
+
+// rollbackImage checks the release a rollback goes back to and makes the
+// deploy run its image, commit and message. The row is written where the
+// dashboard can reach it, so the image must be this app's, still in Podman's
+// store, and built from the app's repository, branch and folder, the
+// repository compared by GitHub's id, which survives a rename. Nothing is
+// pulled or built.
+func (p Pipeline) rollbackImage(ctx context.Context, deploy deploys.Deploy, deployApp app, log *deploylog.Masker) (string, error) {
+	fmt.Fprintf(log, "==> Rolling back to deploy %d. Nothing to fetch or build\n", deploy.RollbackOf)
+	if deployApp.HasVariables {
+		return "", errRollbackWithVariables
+	}
+
+	target, exists, err := deploys.LoadRollbackTarget(ctx, p.DB, deploy.RollbackOf)
+	if err != nil {
+		return "", err
+	}
+	isKeptRelease := exists && target.AppID == deployApp.ID && target.State == deploys.Superseded &&
+		target.IsImageKept && containers.IsAppImage(deployApp.Name, target.Image)
+	if !isKeptRelease {
+		return "", errNotKeptRelease
+	}
+
+	isPresent, err := containers.ImageExists(ctx, target.Image)
+	if err != nil {
+		return "", err
+	}
+	if !isPresent {
+		_ = deploys.MarkImageRemoved(ctx, p.DB, target.Image)
+		return "", errImageGone
+	}
+
+	imageSource, err := containers.ImageSource(ctx, deployApp.Name, target.Image)
+	if err != nil {
+		return "", err
+	}
+	if !isSameRelease(imageSource, deployApp.Source) {
+		return "", errOtherSource
+	}
+
+	return target.Image, deploys.ReuseRelease(ctx, p.DB, deploy.ID, deploy.RollbackOf)
+}
+
+// isSameRelease reports whether an image was built from the app's repository,
+// branch and folder. The repository's name may differ after a rename.
+func isSameRelease(imageSource, appSource keys.AppSource) bool {
+	return imageSource.RepositoryID > 0 && imageSource.RepositoryID == appSource.RepositoryID &&
+		imageSource.Branch == appSource.Branch && imageSource.RootDirectory == appSource.RootDirectory
 }
 
 // canRestart reports whether the deploy can restart the live image rather than
@@ -275,13 +351,16 @@ func (p Pipeline) releaseForRun(ctx context.Context, deploy deploys.Deploy, depl
 }
 
 // release starts the new container and makes it live once it answers. A
-// restart shares its image with the live release, so that image stays when
-// either container goes.
-func (p Pipeline) release(ctx context.Context, deploy deploys.Deploy, deployApp app, image string, isRestart bool, live deploys.Release, hasLive bool, log *deploylog.Masker) error {
+// restart or a rollback shares its image with another release, so that image
+// stays when either container goes.
+func (p Pipeline) release(ctx context.Context, deploy deploys.Deploy, deployApp app, image string, sharesImage bool, live deploys.Release, hasLive bool, log *deploylog.Masker) error {
 	// Before the old release stops: a refusal must leave it serving.
 	values, err := p.releaseForRun(ctx, deploy, deployApp, image, log)
+	if err == nil && deploy.RollbackOf != 0 && len(values) > 0 {
+		err = errRollbackWithVariables
+	}
 	if err != nil {
-		if !isRestart {
+		if !sharesImage {
 			p.discardNewRelease(ctx, "", image, log)
 		}
 		return err
@@ -306,7 +385,7 @@ func (p Pipeline) release(ctx context.Context, deploy deploys.Deploy, deployApp 
 
 	if startErr != nil {
 		discardedImage := image
-		if isRestart {
+		if sharesImage {
 			discardedImage = ""
 		}
 		p.discardNewRelease(ctx, container, discardedImage, log)

@@ -254,6 +254,31 @@ func (s *Service) Redeploy(ctx context.Context, name string) error {
 	return err
 }
 
+// Rollback queues a deploy that starts the image of the app's earlier release
+// deployID. It is refused while a deploy is in progress, and for a deploy that
+// can't be rolled back to.
+func (s *Service) Rollback(ctx context.Context, name string, deployID int64) error {
+	appID, err := s.appID(ctx, name)
+	if err != nil {
+		return err
+	}
+
+	var hasVariables bool
+	if err := s.db.QueryRowContext(ctx, "SELECT has_variables FROM apps WHERE id = ?", appID).Scan(&hasVariables); err != nil {
+		return err
+	}
+	if hasVariables {
+		return ErrRollbackWithVariables
+	}
+
+	_, err = deploys.EnqueueRollback(ctx, s.db, appID, deployID, s.now())
+	return err
+}
+
+// ErrRollbackWithVariables refuses a rollback of an app with variables, which
+// isn't available yet.
+var ErrRollbackWithVariables = errors.New("Rolling back isn't available yet for apps with variables")
+
 // PendingChange is a change saved for an app's next deploy. Touching a build
 // means redeploying it builds.
 type PendingChange struct {
@@ -452,6 +477,8 @@ type Deploy struct {
 	// why it can't when it can't.
 	CanRollBack     bool            `json:"canRollBack"`
 	RollbackBlocker RollbackBlocker `json:"rollbackBlocker"`
+	// RollbackOf is the deploy a rollback went back to, or 0.
+	RollbackOf int64 `json:"rollbackOf"`
 }
 
 // RollbackBlocker is why a deploy can't be rolled back to, or empty when it can.
@@ -462,6 +489,9 @@ const (
 	BlockedByNotSucceeding    RollbackBlocker = "notSuccessful"
 	BlockedByImageRemoved     RollbackBlocker = "imageRemoved"
 	BlockedByDeployInProgress RollbackBlocker = "deployInProgress"
+	// BlockedByVariables lasts until rollback runs releases with the values
+	// they went live with.
+	BlockedByVariables RollbackBlocker = "hasVariables"
 )
 
 // Detail is everything the app page shows.
@@ -489,13 +519,14 @@ type Detail struct {
 // Get returns an app with its recent deploys, newest first.
 func (s *Service) Get(ctx context.Context, name string) (Detail, error) {
 	var appID int64
+	var hasVariables bool
 	detail := Detail{Name: name, Address: s.address(name)}
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, display_name, repository, branch, root_directory, run_together, deploy_on_push,
-			CASE WHEN poll_failures >= ? THEN poll_error ELSE '' END, start_problem
+			CASE WHEN poll_failures >= ? THEN poll_error ELSE '' END, start_problem, has_variables
 		FROM apps WHERE name = ?`, MaxPollFailures, name).
 		Scan(&appID, &detail.DisplayName, &detail.Repository, &detail.Branch, &detail.RootDirectory, &detail.RunTogether,
-			&detail.DeployOnPush, &detail.PollError, &detail.StartProblem)
+			&detail.DeployOnPush, &detail.PollError, &detail.StartProblem, &hasVariables)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Detail{}, ErrNotFound
 	}
@@ -508,7 +539,7 @@ func (s *Service) Get(ctx context.Context, name string) (Detail, error) {
 		return Detail{}, err
 	}
 
-	detail.Deploys, err = s.recentDeploys(ctx, appID)
+	detail.Deploys, err = s.recentDeploys(ctx, appID, hasVariables)
 	return detail, err
 }
 
@@ -523,10 +554,10 @@ func (s *Service) DeployState(ctx context.Context, deployID int64) (deploys.Stat
 	return deploys.State(state), err
 }
 
-func (s *Service) recentDeploys(ctx context.Context, appID int64) ([]Deploy, error) {
+func (s *Service) recentDeploys(ctx context.Context, appID int64, hasVariables bool) ([]Deploy, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, state, failed_step, reason, commit_sha, commit_message, trigger_type, pushed_by, queued_at, started_at, finished_at,
-			image != '' AND image_kept = 1
+			rollback_of, image != '' AND image_kept = 1
 		FROM deploys WHERE app_id = ? ORDER BY id DESC LIMIT ?`, appID, recentDeploys)
 	if err != nil {
 		return nil, err
@@ -540,7 +571,7 @@ func (s *Service) recentDeploys(ctx context.Context, appID int64) ([]Deploy, err
 		var isImageKept bool
 		err := rows.Scan(&deploy.ID, &deploy.State, &deploy.FailedStep, &deploy.Reason,
 			&deploy.CommitSHA, &deploy.CommitMessage, &deploy.Trigger, &deploy.PushedBy, &deploy.QueuedAt, &deploy.StartedAt, &deploy.FinishedAt,
-			&isImageKept)
+			&deploy.RollbackOf, &isImageKept)
 		if err != nil {
 			return nil, err
 		}
@@ -553,7 +584,7 @@ func (s *Service) recentDeploys(ctx context.Context, appID int64) ([]Deploy, err
 
 	hasDeployInProgress := slices.ContainsFunc(recent, func(deploy Deploy) bool { return isInProgress(deploy.State) })
 	for i := range recent {
-		recent[i].RollbackBlocker = rollbackBlocker(recent[i], hasImage[recent[i].ID], hasDeployInProgress)
+		recent[i].RollbackBlocker = rollbackBlocker(recent[i], hasImage[recent[i].ID], hasDeployInProgress, hasVariables)
 		recent[i].CanRollBack = recent[i].RollbackBlocker == ""
 	}
 
@@ -561,8 +592,9 @@ func (s *Service) recentDeploys(ctx context.Context, appID int64) ([]Deploy, err
 }
 
 // rollbackBlocker says why the app can't go back to deploy, or nothing when it
-// can: only an earlier release whose image is kept, while no deploy runs.
-func rollbackBlocker(deploy Deploy, isImageKept, hasDeployInProgress bool) RollbackBlocker {
+// can: only an earlier release whose image is kept, while no deploy runs, of
+// an app with no variables.
+func rollbackBlocker(deploy Deploy, isImageKept, hasDeployInProgress, hasVariables bool) RollbackBlocker {
 	if deploy.State == string(deploys.Live) {
 		return BlockedByBeingLive
 	}
@@ -574,6 +606,9 @@ func rollbackBlocker(deploy Deploy, isImageKept, hasDeployInProgress bool) Rollb
 	}
 	if hasDeployInProgress {
 		return BlockedByDeployInProgress
+	}
+	if hasVariables {
+		return BlockedByVariables
 	}
 
 	return ""

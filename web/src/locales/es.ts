@@ -353,6 +353,7 @@ export const es: Messages = {
 				pushBy: (login) => `Un push de ${login}`,
 				poll: 'Un commit nuevo en la rama',
 				variables: 'Volver a desplegar variables guardadas',
+				rollback: (deployID) => `Vuelta al despliegue ${deployID}`,
 			},
 			commitNotFetched: 'Todavía no se descargó',
 			showLog: 'Ver registro',
@@ -360,6 +361,22 @@ export const es: Messages = {
 				waiting: (duration) => `En espera desde hace ${duration}`,
 				running: (duration) => `En curso desde hace ${duration}`,
 				took: (duration) => `Tardó ${duration}`,
+			},
+			rollback: {
+				submit: 'Volver a esta versión',
+				confirm: '¿Volver a esta versión?',
+				explanation: 'Tero vuelve a iniciar esta versión sin compilar, y le pasa el tráfico cuando responde.',
+				confirmSubmit: 'Volver ahora',
+				cancel: 'Cancelar',
+				blockers: {
+					imageRemoved: 'Su imagen ya no se guarda, así que no se puede volver a ella.',
+					deployInProgress: 'Hay un despliegue en curso. Se puede volver cuando termine.',
+					hasVariables: 'Volver a una versión anterior todavía no está disponible para apps con variables.',
+				},
+			},
+			rolledBack: {
+				withPush: (commit) => `Esta app volvió a ${commit}. El próximo push o despliegue la reemplaza.`,
+				withoutPush: (commit) => `Esta app volvió a ${commit}. El próximo despliegue la reemplaza.`,
 			},
 		},
 		buildLog: {

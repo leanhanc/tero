@@ -4,14 +4,17 @@ import { useNow } from '../../../lib/utils/clock';
 import { describeFailedStep, describeState, stateTone } from '../../../lib/utils/deploy-states';
 import { formatDuration } from '../../../lib/utils/duration';
 import { useFormatTime, useMessages } from '../../../lib/utils/locale';
+import { RollbackAction } from './rollback-action';
 
 type DeployListProps = {
+	appName: string;
 	deploys: Deploy[];
 	shownDeployID: number | undefined;
 	onSelect: (deployID: number) => void;
+	onRollBack: () => void;
 };
 
-export function DeployList({ deploys, shownDeployID, onSelect }: DeployListProps) {
+export function DeployList({ appName, deploys, shownDeployID, onSelect, onRollBack }: DeployListProps) {
 	const messages = useMessages().app.deploys;
 
 	if (deploys.length === 0) {
@@ -21,19 +24,28 @@ export function DeployList({ deploys, shownDeployID, onSelect }: DeployListProps
 	return (
 		<ul className="t-rows plain" aria-label={messages.caption}>
 			{deploys.map((deploy) => (
-				<DeployRow key={deploy.id} deploy={deploy} isShown={deploy.id === shownDeployID} onSelect={onSelect} />
+				<DeployRow
+					key={deploy.id}
+					appName={appName}
+					deploy={deploy}
+					isShown={deploy.id === shownDeployID}
+					onSelect={onSelect}
+					onRollBack={onRollBack}
+				/>
 			))}
 		</ul>
 	);
 }
 
 type DeployRowProps = {
+	appName: string;
 	deploy: Deploy;
 	isShown: boolean;
 	onSelect: (deployID: number) => void;
+	onRollBack: () => void;
 };
 
-function DeployRow({ deploy, isShown, onSelect }: DeployRowProps) {
+function DeployRow({ appName, deploy, isShown, onSelect, onRollBack }: DeployRowProps) {
 	const messages = useMessages();
 	const formatTime = useFormatTime();
 	const queuedAt = new Date(deploy.queuedAt * 1000);
@@ -63,6 +75,7 @@ function DeployRow({ deploy, isShown, onSelect }: DeployRowProps) {
 				<button className="t-btn secondary sm" type="button" onClick={() => onSelect(deploy.id)} aria-pressed={isShown}>
 					{messages.app.deploys.showLog}
 				</button>
+				<RollbackAction appName={appName} deploy={deploy} onRollBack={onRollBack} />
 				{isFailed && deploy.reason && <p>{deploy.reason}</p>}
 			</div>
 		</li>
@@ -110,6 +123,9 @@ function OngoingDuration({ since, describe }: OngoingDurationProps) {
 function describeTrigger(deploy: Deploy, messages: Messages['app']['deploys']['triggers']): string {
 	if (deploy.trigger === 'push') {
 		return deploy.pushedBy ? messages.pushBy(deploy.pushedBy) : messages.push;
+	}
+	if (deploy.trigger === 'rollback') {
+		return messages.rollback(deploy.rollbackOf);
 	}
 
 	return messages[deploy.trigger];

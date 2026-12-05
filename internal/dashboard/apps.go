@@ -51,6 +51,7 @@ func (h *Handler) registerAppRoutes() {
 	h.mux.HandleFunc("POST /api/apps", h.requireSession(h.createApp))
 	h.mux.HandleFunc("GET /api/apps/{name}", h.requireSession(h.getApp))
 	h.mux.HandleFunc("POST /api/apps/{name}/deploys", h.requireSession(h.redeploy))
+	h.mux.HandleFunc("POST /api/apps/{name}/deploys/{id}/rollback", h.requireSession(h.rollback))
 	h.mux.HandleFunc("POST /api/apps/{name}/settings", h.requireSession(h.changeSettings))
 	h.mux.HandleFunc("POST /api/apps/{name}/display-name", h.requireSession(h.changeDisplayName))
 	h.mux.HandleFunc("GET /api/deploys/{id}/log", h.requireSession(h.streamLog))
@@ -149,6 +150,32 @@ func (h *Handler) redeploy(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusAccepted)
 }
+
+// rollback queues a deploy that starts an earlier release's kept image.
+func (h *Handler) rollback(w http.ResponseWriter, r *http.Request) {
+	deployID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusNotFound, apps.ErrNotFound)
+		return
+	}
+
+	err = h.apps.Rollback(r.Context(), r.PathValue("name"), deployID)
+	for _, refusal := range rollbackRefusals {
+		if errors.Is(err, refusal) {
+			writeError(w, http.StatusConflict, refusal)
+			return
+		}
+	}
+	if err != nil {
+		h.failApps(w, r, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// rollbackRefusals are the reasons a rollback isn't queued, shown as they are.
+var rollbackRefusals = []error{deploys.ErrDeployInProgress, deploys.ErrCannotRollBack, apps.ErrRollbackWithVariables}
 
 // settingsRequest changes the settings it names and leaves the rest.
 type settingsRequest struct {

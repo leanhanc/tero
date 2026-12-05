@@ -51,6 +51,8 @@ type appDetail struct {
 		CommitSHA  string `json:"commitSha"`
 		// RollbackBlocker is empty for a deploy the app can go back to.
 		RollbackBlocker string `json:"rollbackBlocker"`
+		Trigger         string
+		RollbackOf      int64 `json:"rollbackOf"`
 	}
 }
 
@@ -79,6 +81,8 @@ func testDeploys(t *testing.T) {
 	t.Run("deployments: Requests during a deploy", testRequestsDuringDeploy)
 	t.Run("deployments: Setting off, deploy succeeds / Setting off, deploy fails", testStopFirst)
 	t.Run("deployments: Old images pruned / Setting lowered / Setting out of range", testImageRetention)
+	t.Run("rollback: Roll back to a previous release / No build / Deploy in progress / Rollback of an app with no variables / Push after a rollback", testRollback)
+	t.Run("rollback: Built from another source / Image swapped in the database", testRollbackTargetRewritten)
 	t.Run("process-isolation: Dashboard cannot trigger root work", testAppRoutesNoRootWork)
 	t.Run("deployments: Interrupted deploy", testInterruptedDeploy)
 }
@@ -572,6 +576,143 @@ func testImageRetention(t *testing.T) {
 	waitUntil(t, 15*time.Second, func() bool {
 		return strings.Contains(fetchApp(t, redeployApp, "/").output, "kept images")
 	})
+}
+
+// testRollback deploys two commits, rolls back to the first and redeploys.
+func testRollback(t *testing.T) {
+	first := deployCommit(t, "rollback one")
+	deployCommit(t, "rollback two")
+
+	rollBack(t, redeployApp, first.ID)
+	again := postDashboard(t, "admin", fmt.Sprintf("/api/apps/%s/deploys/%d/rollback", redeployApp, first.ID), map[string]string{})
+	if again.status != 409 || !strings.Contains(again.body, "in progress") {
+		t.Errorf("rollback while one is queued = %d %s, want 409 saying a deploy is in progress", again.status, again.body)
+	}
+
+	rollback := waitForDeploy(t, redeployApp).Deploys[0]
+	if rollback.State != "live" || rollback.Trigger != "rollback" || rollback.RollbackOf != first.ID || rollback.CommitSHA != first.CommitSHA {
+		t.Fatalf("rollback = %s (%s of %d) on %s: %s, want live, a rollback of %d on %s",
+			rollback.State, rollback.Trigger, rollback.RollbackOf, rollback.CommitSHA, rollback.Reason, first.ID, first.CommitSHA)
+	}
+	log := getDashboard(t, "admin", fmt.Sprintf("/api/deploys/%d/log", rollback.ID)).body
+	assertContains(t, log, "Rolling back to deploy")
+	for _, step := range []string{"Fetching", "Building the image"} {
+		if strings.Contains(log, step) {
+			t.Errorf("the rollback's log shows %q:\n%s", step, log)
+		}
+	}
+	waitUntil(t, 15*time.Second, func() bool {
+		return strings.Contains(fetchApp(t, redeployApp, "/").output, "rollback one")
+	})
+	container := liveContainer(t, redeployApp)
+	env := must(t, asAgent("podman inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "+container))
+	mounts := must(t, asAgent("podman inspect --format '{{json .Mounts}}' "+container))
+	if !strings.Contains(env, "PORT=") || strings.Contains(mounts, "tero-env") {
+		t.Errorf("the rolled back app has environment\n%s\nand mounts %s, want PORT and no variables file", env, mounts)
+	}
+
+	detail, _ := redeployAndWatch(t, redeployApp)
+	if detail.Deploys[0].State != "live" || detail.Deploys[0].Trigger != "manual" {
+		t.Fatalf("redeploy after the rollback = %s (%s)", detail.Deploys[0].State, detail.Deploys[0].Trigger)
+	}
+	waitUntil(t, 15*time.Second, func() bool {
+		return strings.Contains(fetchApp(t, redeployApp, "/").output, "rollback two")
+	})
+}
+
+// testRollbackTargetRewritten rewrites a rollback's target row as a
+// compromised dashboard could, and checks the agent starts nothing.
+func testRollbackTargetRewritten(t *testing.T) {
+	targets := keptBuilds(getApp(t, redeployApp))
+	if len(targets) < 2 {
+		t.Fatalf("kept builds to roll back to = %v, want 2", targets)
+	}
+	otherImage := getApp(t, fixtureApp("npm")).Deploys[0]
+
+	// The release the last redeploy replaced is removed after a drain.
+	var containersBefore []string
+	waitUntil(t, time.Minute, func() bool {
+		containersBefore = appContainers(t, redeployApp)
+		return len(containersBefore) == 1
+	})
+	sqlAsDashboard(t, fmt.Sprintf("UPDATE deploys SET image = (SELECT image FROM deploys WHERE id = %d) WHERE id = %d", otherImage.ID, targets[0]))
+	defer sqlAsDashboard(t, fmt.Sprintf("UPDATE deploys SET image = 'localhost/tero/%s:deploy-%d' WHERE id = %d", redeployApp, targets[0], targets[0]))
+	rollBack(t, redeployApp, targets[0])
+	rollback := waitForDeploy(t, redeployApp).Deploys[0]
+	if rollback.State != "failed" || !strings.Contains(rollback.Reason, "isn't an earlier release of this app") {
+		t.Errorf("rollback to another app's image = %s: %s, want failed before starting", rollback.State, rollback.Reason)
+	}
+	if containers := appContainers(t, redeployApp); !slices.Equal(containers, containersBefore) {
+		t.Errorf("containers after the refused rollback = %v, want %v", containers, containersBefore)
+	}
+
+	// An image of this app built from another folder, as a rewritten
+	// database could also name.
+	sqlAsDashboard(t, fmt.Sprintf("UPDATE apps SET root_directory = 'e2e/fixtures/npm' WHERE name = '%s'", redeployApp))
+	defer sqlAsDashboard(t, fmt.Sprintf("UPDATE apps SET root_directory = 'e2e/fixtures/bun' WHERE name = '%s'", redeployApp))
+	rollBack(t, redeployApp, targets[1])
+	rollback = waitForDeploy(t, redeployApp).Deploys[0]
+	if rollback.State != "failed" || !strings.Contains(rollback.Reason, "another repository, branch or folder") {
+		t.Errorf("rollback to an image from another folder = %s: %s, want failed before starting", rollback.State, rollback.Reason)
+	}
+	assertContains(t, fetchApp(t, redeployApp, "/").output, "rollback two")
+}
+
+// keptBuilds returns the deploys the app can roll back to that built their
+// own image, named after their id, newest first.
+func keptBuilds(detail appDetail) []int64 {
+	var builds []int64
+	for _, deploy := range detail.Deploys {
+		if deploy.RollbackBlocker == "" && deploy.Trigger != "rollback" {
+			builds = append(builds, deploy.ID)
+		}
+	}
+	return builds
+}
+
+// deployCommit pushes a commit whose app answers text and deploys it.
+func deployCommit(t *testing.T, text string) struct {
+	ID        int64
+	CommitSHA string
+} {
+	t.Helper()
+	pushToRedeployBranch(t, bunServer(text))
+	detail, _ := redeployAndWatch(t, redeployApp)
+	deploy := detail.Deploys[0]
+	if deploy.State != "live" {
+		t.Fatalf("deploy of %q = %s: %s", text, deploy.State, deploy.Reason)
+	}
+	return struct {
+		ID        int64
+		CommitSHA string
+	}{deploy.ID, deploy.CommitSHA}
+}
+
+func rollBack(t *testing.T, app string, deployID int64) {
+	t.Helper()
+	response := postDashboard(t, "admin", fmt.Sprintf("/api/apps/%s/deploys/%d/rollback", app, deployID), map[string]string{})
+	if response.status != 202 {
+		t.Fatalf("rollback of %s to %d = %d %s", app, deployID, response.status, response.body)
+	}
+}
+
+// appContainers lists the app's containers in tero-podman's store.
+func appContainers(t *testing.T, app string) []string {
+	t.Helper()
+	output := must(t, asAgent(fmt.Sprintf("podman ps --all --format '{{.Names}}' --filter 'label=tero.app=%s'", app)))
+	containers := strings.Fields(output)
+	slices.Sort(containers)
+	return containers
+}
+
+// sqlAsDashboard writes tero.db as the dashboard's user can.
+func sqlAsDashboard(t *testing.T, statement string) {
+	t.Helper()
+	encoded := base64.StdEncoding.EncodeToString([]byte(statement))
+	must(t, `sudo -u tero python3 -c 'import base64, sqlite3, sys
+db = sqlite3.connect("/var/lib/tero-shared/db/tero.db")
+db.execute(base64.b64decode(sys.argv[1]).decode())
+db.commit()' `+encoded)
 }
 
 func setReleasesKept(t *testing.T, count int) {
