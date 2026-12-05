@@ -59,7 +59,7 @@ function account(isConfirmed: boolean): Account {
 	};
 }
 
-function openSettings(tab: 'github' | 'access' | 'sessions') {
+function openSettings(tab: 'github' | 'access' | 'sessions' | 'releases') {
 	window.history.replaceState(null, '', `/settings?tab=${tab}`);
 }
 
@@ -424,5 +424,27 @@ describe('GitHub section', () => {
 		expect(within(list).getByText('leanhanc/api')).toBeTruthy();
 		expect(within(list).getByText('private')).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'the App on GitHub' }).getAttribute('href')).toBe('https://github.com/settings/apps/tero-dash');
+	});
+
+	// deployments: Setting lowered
+	it('saves how many releases are kept for rollback', async () => {
+		openSettings('releases');
+		const calls = mockAPI({
+			'/api/state': [signedIn],
+			'/api/account': [{ status: 200, body: account(false) }],
+			'/api/server-settings': [{ status: 200, body: { releasesKept: 3 } }, { status: 204 }],
+		});
+		render(<App />);
+
+		const select = await screen.findByLabelText<HTMLSelectElement>('Releases kept for rollback');
+		expect(select.value).toBe('3');
+		const save = screen.getByRole('button', { name: 'Save' });
+		expect(save).toHaveProperty('disabled', true);
+
+		await userEvent.selectOptions(select, '1');
+		await userEvent.click(save);
+
+		expect(await screen.findByText('Saved.')).toBeTruthy();
+		expect(calls.find((call) => call.path === '/api/server-settings' && call.body !== undefined)?.body).toEqual({ releasesKept: 1 });
 	});
 });

@@ -81,8 +81,16 @@ export const es: Messages = {
 			github: 'GitHub',
 			access: 'Acceso',
 			sessions: 'Sesiones',
+			releases: 'Versiones',
 		},
 		heading: 'Configuración',
+		releases: {
+			heading: 'Versiones',
+			label: 'Versiones que se guardan para volver atrás',
+			hint: 'Tero guarda las imágenes de las versiones exitosas más recientes de cada app, incluida la activa, para poder volver a ellas sin construir. Con un número más bajo, las imágenes más viejas se borran después del próximo despliegue. Guardar no despliega nada.',
+			submit: 'Guardar',
+			saved: 'Guardado.',
+		},
 		github: {
 			heading: 'GitHub',
 			intro:

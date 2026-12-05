@@ -14,10 +14,11 @@ Implements all of slice 7: the new capability `rollback` and this change's delta
 
 ## 2. Keep images and prune them
 
-- [ ] 2.1 Stop removing the old image in `retireOldRelease`; keep removing a failed deploy's image. Covers `deployments: Failed redeploy` (modified)
-- [ ] 2.2 One pruning function: kept set from the database (the setting's count of newest distinct successful images per app), plus the image of the running live container and of any queued or running deploy, everything else under `localhost/tero/<app>:deploy-*` removed. Call it after promote and from `removeLeftovers` in place of `removeLeftoverImages`. Unit tests for shared images and rewritten rows. Covers `deployments: Old images pruned`, `Shared image counted once`, `Setting lowered`, `Agent stopped mid-deploy`, `Live image named wrongly in the database`
-- [ ] 2.3 Server setting "Releases kept for rollback" (1 to 10, default 3) in `tero.db`, its API route and a field on the settings page (markup only); saving deploys and prunes nothing. Covers `deployments: Setting out of range`
-- [ ] 2.4 API: `canRollBack` and its reason per deploy (not successful, live, image pruned, another repository id, branch or folder, deploy in progress), from the database and the agent's last image list. No button yet
+- [x] 2.1 Stop removing the old image in `retireOldRelease`; keep removing a failed deploy's image. Covers `deployments: Failed redeploy` (modified)
+- [x] 2.2 One pruning function: kept set from the database (the setting's count of newest distinct successful images per app), plus the image of the running live container and of any queued or running deploy, everything else under `localhost/tero/<app>:deploy-*` removed. Call it after promote and from `removeLeftovers` in place of `removeLeftoverImages`. Unit tests for shared images and rewritten rows. Covers `deployments: Old images pruned`, `Shared image counted once`, `Setting lowered`, `Agent stopped mid-deploy`, `Live image named wrongly in the database`
+- [x] 2.3 Server setting "Releases kept for rollback" (1 to 10, default 3) in `tero.db`, its API route and a field on the settings page (markup only); saving deploys and prunes nothing. Covers `deployments: Setting out of range`
+- [x] 2.4 API: `canRollBack` and its reason per deploy (not successful, live, image pruned, deploy in progress), from `image_kept`, which the agent clears when it removes an image. No button yet. The reason for another repository id, branch or folder comes with 3.2, which records the source per image
+- [x] 2.5 e2e for this part on EC2: `deployments: Old images pruned`, `Setting lowered`, `Setting out of range`. `Shared image counted once` and `Live image named wrongly in the database` are unit tests
 
 ## 3. Rollback for apps with no variables
 

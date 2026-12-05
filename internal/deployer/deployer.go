@@ -23,6 +23,7 @@ import (
 	"github.com/leanhanc/tero/internal/github"
 	"github.com/leanhanc/tero/internal/githubapp"
 	"github.com/leanhanc/tero/internal/keys"
+	"github.com/leanhanc/tero/internal/retention"
 	"github.com/leanhanc/tero/internal/source"
 	"github.com/leanhanc/tero/internal/variables"
 )
@@ -321,19 +322,17 @@ func (p Pipeline) release(ctx context.Context, deploy deploys.Deploy, deployApp 
 	fmt.Fprintln(log, "==> Live")
 
 	if hasLive {
-		if isRestart {
-			live.Image = ""
-		}
 		p.retireOldRelease(ctx, deployApp.Name, hostPort, live, log)
 	}
+	p.pruneImages(ctx, log)
 
 	return nil
 }
 
-// retireOldRelease removes the previous release once the proxy serves the
-// new one. The deploy is already live, so nothing here can fail it: problems
-// go to the log, and a container left behind is removed when the agent next
-// starts.
+// retireOldRelease removes the previous release's container once the proxy
+// serves the new one, and keeps its image for rollback. The deploy is already
+// live, so nothing here can fail it: problems go to the log, and a container
+// left behind is removed when the agent next starts.
 func (p Pipeline) retireOldRelease(ctx context.Context, appName string, hostPort int, live deploys.Release, log io.Writer) {
 	isServed, err := deploys.WaitUntilServed(ctx, p.DB, appName, hostPort, routeSwitchTimeout)
 	// The proxy may still send traffic to the old release, so a stopping
@@ -354,8 +353,19 @@ func (p Pipeline) retireOldRelease(ctx context.Context, appName string, hostPort
 
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := containers.Remove(cleanupCtx, live.Container, live.Image); err != nil {
+	if err := containers.Remove(cleanupCtx, live.Container, ""); err != nil {
 		fmt.Fprintf(log, "Couldn't remove the previous release: %v\n", err)
+	}
+}
+
+// pruneImages removes the images of releases the setting no longer keeps. A
+// failure goes to the log and is tried again after the next deploy and when
+// the agent starts.
+func (p Pipeline) pruneImages(ctx context.Context, log io.Writer) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if err := retention.Prune(cleanupCtx, p.DB); err != nil {
+		fmt.Fprintf(log, "Couldn't remove the images of older releases: %v\n", err)
 	}
 }
 
@@ -368,7 +378,9 @@ func (p Pipeline) discardNewRelease(ctx context.Context, container, image string
 		}
 	}
 
-	_ = containers.Remove(cleanupCtx, container, image)
+	if err := containers.Remove(cleanupCtx, container, image); err == nil && image != "" {
+		_ = deploys.MarkImageRemoved(cleanupCtx, p.DB, image)
+	}
 }
 
 func (p Pipeline) resumeOldRelease(ctx context.Context, live deploys.Release, log io.Writer) {

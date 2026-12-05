@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -447,7 +448,21 @@ type Deploy struct {
 	// queued.
 	StartedAt  int64 `json:"startedAt"`
 	FinishedAt int64 `json:"finishedAt"`
+	// CanRollBack says the app can go back to this deploy, and RollbackBlocker
+	// why it can't when it can't.
+	CanRollBack     bool            `json:"canRollBack"`
+	RollbackBlocker RollbackBlocker `json:"rollbackBlocker"`
 }
+
+// RollbackBlocker is why a deploy can't be rolled back to, or empty when it can.
+type RollbackBlocker string
+
+const (
+	BlockedByBeingLive        RollbackBlocker = "live"
+	BlockedByNotSucceeding    RollbackBlocker = "notSuccessful"
+	BlockedByImageRemoved     RollbackBlocker = "imageRemoved"
+	BlockedByDeployInProgress RollbackBlocker = "deployInProgress"
+)
 
 // Detail is everything the app page shows.
 type Detail struct {
@@ -510,7 +525,8 @@ func (s *Service) DeployState(ctx context.Context, deployID int64) (deploys.Stat
 
 func (s *Service) recentDeploys(ctx context.Context, appID int64) ([]Deploy, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, state, failed_step, reason, commit_sha, commit_message, trigger_type, pushed_by, queued_at, started_at, finished_at
+		SELECT id, state, failed_step, reason, commit_sha, commit_message, trigger_type, pushed_by, queued_at, started_at, finished_at,
+			image != '' AND image_kept = 1
 		FROM deploys WHERE app_id = ? ORDER BY id DESC LIMIT ?`, appID, recentDeploys)
 	if err != nil {
 		return nil, err
@@ -518,17 +534,69 @@ func (s *Service) recentDeploys(ctx context.Context, appID int64) ([]Deploy, err
 	defer rows.Close()
 
 	recent := []Deploy{}
+	hasImage := map[int64]bool{}
 	for rows.Next() {
 		var deploy Deploy
+		var isImageKept bool
 		err := rows.Scan(&deploy.ID, &deploy.State, &deploy.FailedStep, &deploy.Reason,
-			&deploy.CommitSHA, &deploy.CommitMessage, &deploy.Trigger, &deploy.PushedBy, &deploy.QueuedAt, &deploy.StartedAt, &deploy.FinishedAt)
+			&deploy.CommitSHA, &deploy.CommitMessage, &deploy.Trigger, &deploy.PushedBy, &deploy.QueuedAt, &deploy.StartedAt, &deploy.FinishedAt,
+			&isImageKept)
 		if err != nil {
 			return nil, err
 		}
+		hasImage[deploy.ID] = isImageKept
 		recent = append(recent, deploy)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 
-	return recent, rows.Err()
+	hasDeployInProgress := slices.ContainsFunc(recent, func(deploy Deploy) bool { return isInProgress(deploy.State) })
+	for i := range recent {
+		recent[i].RollbackBlocker = rollbackBlocker(recent[i], hasImage[recent[i].ID], hasDeployInProgress)
+		recent[i].CanRollBack = recent[i].RollbackBlocker == ""
+	}
+
+	return recent, nil
+}
+
+// rollbackBlocker says why the app can't go back to deploy, or nothing when it
+// can: only an earlier release whose image is kept, while no deploy runs.
+func rollbackBlocker(deploy Deploy, isImageKept, hasDeployInProgress bool) RollbackBlocker {
+	if deploy.State == string(deploys.Live) {
+		return BlockedByBeingLive
+	}
+	if deploy.State != string(deploys.Superseded) {
+		return BlockedByNotSucceeding
+	}
+	if !isImageKept {
+		return BlockedByImageRemoved
+	}
+	if hasDeployInProgress {
+		return BlockedByDeployInProgress
+	}
+
+	return ""
+}
+
+func isInProgress(state string) bool {
+	switch deploys.State(state) {
+	case deploys.Queued, deploys.Building, deploys.Starting:
+		return true
+	default:
+		return false
+	}
+}
+
+// ReleasesKept returns how many of each app's newest successful releases keep
+// their image for rollback.
+func (s *Service) ReleasesKept(ctx context.Context) (int, error) {
+	return deploys.ReleasesKept(ctx, s.db)
+}
+
+// SetReleasesKept saves the setting. Saving deploys and removes nothing.
+func (s *Service) SetReleasesKept(ctx context.Context, count int) error {
+	return deploys.SetReleasesKept(ctx, s.db, count)
 }
 
 // storedApp is a checked new app, ready to insert.

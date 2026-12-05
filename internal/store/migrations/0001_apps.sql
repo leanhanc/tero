@@ -54,6 +54,9 @@ CREATE TABLE deploys (
 	pushed_by      TEXT    NOT NULL DEFAULT '',
 	requested_sha  TEXT    NOT NULL DEFAULT '',
 	image          TEXT    NOT NULL DEFAULT '',
+	-- Whether the image is still in Podman's store, so the deploy can be rolled
+	-- back to. The agent clears it when it removes the image.
+	image_kept     INTEGER NOT NULL DEFAULT 0 CHECK (image_kept IN (0, 1)),
 	container      TEXT    NOT NULL DEFAULT '',
 	host_port      INTEGER NOT NULL DEFAULT 0,
 	queued_at      INTEGER NOT NULL,
@@ -68,6 +71,7 @@ CREATE UNIQUE INDEX deploys_one_running ON deploys (app_id)
 CREATE UNIQUE INDEX deploys_one_queued ON deploys (app_id) WHERE state = 'queued';
 
 CREATE INDEX deploys_by_app ON deploys (app_id, id);
+CREATE INDEX deploys_by_image ON deploys (image);
 CREATE INDEX deploys_by_state ON deploys (state, id);
 
 -- Changes saved since the app's last live deploy, by name: the notice on the
@@ -127,3 +131,12 @@ CREATE TABLE webhook_deliveries (
 	guid       TEXT    PRIMARY KEY,
 	handled_at INTEGER NOT NULL
 );
+
+-- Settings for the whole server, in one row. releases_kept is how many of each
+-- app's newest successful releases keep their image for rollback. The agent
+-- checks the range again, since the dashboard can write this table.
+CREATE TABLE server_settings (
+	id            INTEGER PRIMARY KEY CHECK (id = 1),
+	releases_kept INTEGER NOT NULL DEFAULT 3 CHECK (releases_kept BETWEEN 1 AND 10)
+);
+INSERT INTO server_settings (id) VALUES (1);

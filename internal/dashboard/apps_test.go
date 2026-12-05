@@ -35,6 +35,8 @@ func TestAppRoutesNeedSession(t *testing.T) {
 		d.post("/api/apps/api/deploys", map[string]string{}).Code,
 		d.post("/api/apps/api/display-name", map[string]string{"displayName": "x"}).Code,
 		d.get("/api/deploys/1/log").Code,
+		d.get("/api/server-settings").Code,
+		d.post("/api/server-settings", map[string]int{"releasesKept": 1}).Code,
 	} {
 		if response != http.StatusUnauthorized {
 			t.Errorf("status without a session = %d, want 401", response)
@@ -133,6 +135,74 @@ func TestSettingsChangeOnlyWhatTheyName(t *testing.T) {
 	d.db.QueryRow("SELECT run_together, deploy_on_push FROM apps WHERE name = 'api'").Scan(&runTogether, &deployOnPush)
 	if !runTogether || deployOnPush {
 		t.Errorf("run_together = %v, deploy_on_push = %v; want true, false", runTogether, deployOnPush)
+	}
+}
+
+// deployments: Setting out of range / Setting lowered
+func TestReleasesKeptSettingIsCheckedAndDeploysNothing(t *testing.T) {
+	d := newTestDashboard(t)
+	session := d.setUp(t)
+	d.insertApp(t, "api", "live")
+
+	if got := d.get("/api/server-settings", session).Body.String(); !strings.Contains(got, `"releasesKept":3`) {
+		t.Errorf("default settings = %s", got)
+	}
+	for _, outOfRange := range []int{0, 11} {
+		response := d.post("/api/server-settings", map[string]int{"releasesKept": outOfRange}, session)
+		if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), `"field":"releasesKept"`) {
+			t.Errorf("releasesKept %d = %d %s, want 422 on the field", outOfRange, response.Code, response.Body)
+		}
+	}
+	if response := d.post("/api/server-settings", map[string]int{"releasesKept": 1}, session); response.Code != http.StatusNoContent {
+		t.Fatalf("save = %d %s", response.Code, response.Body)
+	}
+
+	var releasesKept, deployCount int
+	d.db.QueryRow("SELECT releases_kept FROM server_settings").Scan(&releasesKept)
+	d.db.QueryRow("SELECT count(*) FROM deploys").Scan(&deployCount)
+	if releasesKept != 1 || deployCount != 1 {
+		t.Errorf("releases_kept = %d, deploys = %d; want 1 and no new deploy", releasesKept, deployCount)
+	}
+}
+
+// Only an earlier release with its image, while no deploy runs, can be
+// rolled back to.
+func TestDeploysSayWhetherTheyCanBeRolledBackTo(t *testing.T) {
+	d := newTestDashboard(t)
+	session := d.setUp(t)
+	d.insertApp(t, "api", "superseded")
+	for _, row := range []struct {
+		state       string
+		isImageKept int
+	}{{"superseded", 0}, {"failed", 1}, {"live", 1}} {
+		_, err := d.db.Exec("INSERT INTO deploys (app_id, state, image, image_kept, queued_at) VALUES (1, ?, 'localhost/tero/api:deploy-1', ?, 1)", row.state, row.isImageKept)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.db.Exec("UPDATE deploys SET image = 'localhost/tero/api:deploy-1', image_kept = 1 WHERE id = 1")
+
+	blockers := func() map[float64]string {
+		var detail struct{ Deploys []map[string]any }
+		json.Unmarshal(d.get("/api/apps/api", session).Body.Bytes(), &detail)
+		found := map[float64]string{}
+		for _, deploy := range detail.Deploys {
+			found[deploy["id"].(float64)] = deploy["rollbackBlocker"].(string)
+		}
+		return found
+	}
+
+	got := blockers()
+	want := map[float64]string{1: "", 2: "imageRemoved", 3: "notSuccessful", 4: "live"}
+	for id, blocker := range want {
+		if got[id] != blocker {
+			t.Errorf("deploy %v blocker = %q, want %q", id, got[id], blocker)
+		}
+	}
+
+	d.db.Exec("INSERT INTO deploys (app_id, state, queued_at) VALUES (1, 'building', 2)")
+	if got := blockers()[1]; got != "deployInProgress" {
+		t.Errorf("deploy 1 while one builds = %q, want deployInProgress", got)
 	}
 }
 

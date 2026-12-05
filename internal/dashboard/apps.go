@@ -32,16 +32,17 @@ var sessionRecheckInterval = 5 * time.Second
 // fieldErrors maps errors from creating an app to the form field they
 // belong to.
 var fieldErrors = map[error]string{
-	source.ErrNotGitHubURL:       "repository",
-	source.ErrRepositoryNotFound: "repository",
-	source.ErrBranchNotFound:     "branch",
-	source.ErrInvalidBranch:      "branch",
-	source.ErrFolderNotFound:     "rootDirectory",
-	apps.ErrInvalidDisplayName:   "displayName",
-	apps.ErrInvalidName:          "name",
-	apps.ErrNameTaken:            "name",
-	apps.ErrRepositoryNotCovered: "repository",
-	githubapp.ErrNotInstalled:    "repository",
+	source.ErrNotGitHubURL:            "repository",
+	source.ErrRepositoryNotFound:      "repository",
+	source.ErrBranchNotFound:          "branch",
+	source.ErrInvalidBranch:           "branch",
+	source.ErrFolderNotFound:          "rootDirectory",
+	apps.ErrInvalidDisplayName:        "displayName",
+	apps.ErrInvalidName:               "name",
+	apps.ErrNameTaken:                 "name",
+	apps.ErrRepositoryNotCovered:      "repository",
+	githubapp.ErrNotInstalled:         "repository",
+	deploys.ErrReleasesKeptOutOfRange: "releasesKept",
 }
 
 func (h *Handler) registerAppRoutes() {
@@ -53,6 +54,37 @@ func (h *Handler) registerAppRoutes() {
 	h.mux.HandleFunc("POST /api/apps/{name}/settings", h.requireSession(h.changeSettings))
 	h.mux.HandleFunc("POST /api/apps/{name}/display-name", h.requireSession(h.changeDisplayName))
 	h.mux.HandleFunc("GET /api/deploys/{id}/log", h.requireSession(h.streamLog))
+	h.mux.HandleFunc("GET /api/server-settings", h.requireSession(h.serverSettings))
+	h.mux.HandleFunc("POST /api/server-settings", h.requireSession(h.changeServerSettings))
+}
+
+// serverSettings are the settings for the whole server.
+type serverSettings struct {
+	ReleasesKept int `json:"releasesKept"`
+}
+
+func (h *Handler) serverSettings(w http.ResponseWriter, r *http.Request) {
+	releasesKept, err := h.apps.ReleasesKept(r.Context())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, serverSettings{ReleasesKept: releasesKept})
+}
+
+func (h *Handler) changeServerSettings(w http.ResponseWriter, r *http.Request) {
+	var request serverSettings
+	if !h.readJSON(w, r, &request) {
+		return
+	}
+
+	if err := h.apps.SetReleasesKept(r.Context(), request.ReleasesKept); err != nil {
+		h.failApps(w, r, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type lookupRequest struct {

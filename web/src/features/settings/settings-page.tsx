@@ -8,6 +8,7 @@ import { useMessages } from '../../lib/utils/locale';
 import { GitHubSection } from './components/github-section';
 import { PasskeyList } from './components/passkey-list';
 import { PasswordForm } from './components/password-form';
+import { ReleasesKeptSetting } from './components/releases-kept-setting';
 import { SessionList } from './components/session-list';
 
 type LoadedAccount = { account: Account } | { error: string } | null;
@@ -31,7 +32,7 @@ export type Confirmation = {
 
 type PendingAction = { run: () => Promise<void>; needsFreshClick: boolean };
 
-const settingsTabs = ['github', 'access', 'sessions'] as const;
+const settingsTabs = ['github', 'access', 'sessions', 'releases'] as const;
 type SettingsTab = (typeof settingsTabs)[number];
 
 /** The admin's password, passkeys and sessions. */
@@ -137,6 +138,7 @@ function AccountSections({ loaded, onChange }: { loaded: LoadedAccount; onChange
 					</>
 				)}
 				{tab === 'sessions' && <SessionList sessions={account.sessions} confirmation={confirmation} />}
+				{tab === 'releases' && <ReleasesKeptSetting />}
 			</TabPanel>
 		</>
 	);

@@ -219,7 +219,7 @@ func RecordCommit(ctx context.Context, db *sql.DB, deployID int64, sha, message 
 
 // RecordImage stores the image a deploy built.
 func RecordImage(ctx context.Context, db *sql.DB, deployID int64, image string) error {
-	_, err := db.ExecContext(ctx, "UPDATE deploys SET image = ? WHERE id = ?", image, deployID)
+	_, err := db.ExecContext(ctx, "UPDATE deploys SET image = ?, image_kept = 1 WHERE id = ?", image, deployID)
 	return err
 }
 
@@ -321,8 +321,8 @@ func MarkBuilt(ctx context.Context, db *sql.DB, deployID int64) error {
 // image and commit.
 func ReuseRelease(ctx context.Context, db *sql.DB, deployID, releaseID int64) error {
 	_, err := db.ExecContext(ctx, `
-		UPDATE deploys SET (image, commit_sha, commit_message) =
-			(SELECT image, commit_sha, commit_message FROM deploys WHERE id = ?)
+		UPDATE deploys SET (image, image_kept, commit_sha, commit_message) =
+			(SELECT image, image_kept, commit_sha, commit_message FROM deploys WHERE id = ?)
 		WHERE id = ?`, releaseID, deployID)
 	return err
 }

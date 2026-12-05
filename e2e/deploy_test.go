@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,6 +49,8 @@ type appDetail struct {
 		FailedStep string
 		Reason     string
 		CommitSHA  string `json:"commitSha"`
+		// RollbackBlocker is empty for a deploy the app can go back to.
+		RollbackBlocker string `json:"rollbackBlocker"`
 	}
 }
 
@@ -75,6 +78,7 @@ func testDeploys(t *testing.T) {
 	t.Run("deployments: Failed redeploy", testFailedRedeploy)
 	t.Run("deployments: Requests during a deploy", testRequestsDuringDeploy)
 	t.Run("deployments: Setting off, deploy succeeds / Setting off, deploy fails", testStopFirst)
+	t.Run("deployments: Old images pruned / Setting lowered / Setting out of range", testImageRetention)
 	t.Run("process-isolation: Dashboard cannot trigger root work", testAppRoutesNoRootWork)
 	t.Run("deployments: Interrupted deploy", testInterruptedDeploy)
 }
@@ -534,6 +538,66 @@ func startLoad(t *testing.T, app string) func() []loadRequest {
 		}
 		return requests
 	}
+}
+
+func testImageRetention(t *testing.T) {
+	for _, outOfRange := range []int{0, 11} {
+		response := postDashboard(t, "admin", "/api/server-settings", map[string]int{"releasesKept": outOfRange})
+		if response.status != 422 {
+			t.Errorf("releasesKept %d = %d %s, want 422", outOfRange, response.status, response.body)
+		}
+	}
+	setReleasesKept(t, 2)
+	defer setReleasesKept(t, 3)
+
+	pushToRedeployBranch(t, bunServer("kept images"))
+	detail, _ := redeployAndWatch(t, redeployApp)
+	if detail.Deploys[0].State != "live" {
+		t.Fatalf("redeploy = %s: %s", detail.Deploys[0].State, detail.Deploys[0].Reason)
+	}
+	// The old release is retired and images pruned after the deploy is live.
+	waitUntil(t, time.Minute, func() bool { return len(appImages(t, redeployApp)) == 2 })
+	detail = getApp(t, redeployApp)
+	if blockers := rollbackBlockers(detail); !slices.Equal(blockers[:2], []string{"live", ""}) || !slices.Contains(blockers, "imageRemoved") {
+		t.Errorf("rollback blockers, newest first = %v, want live, then one kept, then some removed", blockers)
+	}
+
+	// Lowering the setting removes nothing until the agent next prunes.
+	setReleasesKept(t, 1)
+	if images := appImages(t, redeployApp); len(images) != 2 {
+		t.Errorf("images right after lowering the setting = %v, want 2", images)
+	}
+	must(t, agentSystemctl+" restart tero-agent")
+	waitUntil(t, time.Minute, func() bool { return len(appImages(t, redeployApp)) == 1 })
+	waitUntil(t, 15*time.Second, func() bool {
+		return strings.Contains(fetchApp(t, redeployApp, "/").output, "kept images")
+	})
+}
+
+func setReleasesKept(t *testing.T, count int) {
+	t.Helper()
+	if response := postDashboard(t, "admin", "/api/server-settings", map[string]int{"releasesKept": count}); response.status != 204 {
+		t.Fatalf("releasesKept %d = %d %s", count, response.status, response.body)
+	}
+}
+
+// appImages lists the app's images in tero-podman's store.
+func appImages(t *testing.T, app string) []string {
+	t.Helper()
+	output := must(t, asAgent(fmt.Sprintf("podman images --format '{{.Repository}}:{{.Tag}}' --filter 'reference=localhost/tero/%s'", app)))
+	return strings.Fields(output)
+}
+
+// rollbackBlockers returns each successful deploy's rollback blocker, newest
+// first.
+func rollbackBlockers(detail appDetail) []string {
+	var blockers []string
+	for _, deploy := range detail.Deploys {
+		if deploy.State == "live" || deploy.State == "superseded" {
+			blockers = append(blockers, deploy.RollbackBlocker)
+		}
+	}
+	return blockers
 }
 
 // testAppRoutesNoRootWork extends slice 1's check to the app routes: the

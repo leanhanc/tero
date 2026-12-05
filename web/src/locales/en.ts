@@ -86,8 +86,16 @@ export const en = {
 			github: 'GitHub',
 			access: 'Access',
 			sessions: 'Sessions',
+			releases: 'Releases',
 		},
 		heading: 'Settings',
+		releases: {
+			heading: 'Releases',
+			label: 'Releases kept for rollback',
+			hint: "Tero keeps the images of each app's newest successful releases, the live one included, so you can go back to them without a build. A lower number removes older images after the next deploy. Saving deploys nothing.",
+			submit: 'Save',
+			saved: 'Saved.',
+		},
 		github: {
 			heading: 'GitHub',
 			intro:

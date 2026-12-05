@@ -43,6 +43,18 @@ export type Deploy = {
 	/** When the agent took it from the queue, 0 while queued. */
 	startedAt: number;
 	finishedAt: number;
+	/** Whether the app can go back to this deploy; rollbackBlocker says why not when it can't. */
+	canRollBack: boolean;
+	rollbackBlocker: RollbackBlocker;
+};
+
+/** Why a deploy can't be rolled back to, or empty when it can. */
+export type RollbackBlocker = '' | 'live' | 'notSuccessful' | 'imageRemoved' | 'deployInProgress';
+
+/** Settings for the whole server. */
+export type ServerSettings = {
+	/** How many of each app's newest successful releases keep their image for rollback, from 1 to 10. */
+	releasesKept: number;
 };
 
 export type AppDetail = {
@@ -301,6 +313,15 @@ export function setRunTogether(name: string, runTogether: boolean): Promise<void
 
 export function setDeployOnPush(name: string, deployOnPush: boolean): Promise<void> {
 	return request<void>('POST', `/api/apps/${encodeURIComponent(name)}/settings`, { deployOnPush });
+}
+
+export function getServerSettings(): Promise<ServerSettings> {
+	return request<ServerSettings>('GET', '/api/server-settings');
+}
+
+/** Saves the server settings. Saving deploys nothing. */
+export function saveServerSettings(settings: ServerSettings): Promise<void> {
+	return request<void>('POST', '/api/server-settings', settings);
 }
 
 export function getGitHub(): Promise<GitHubStatus> {

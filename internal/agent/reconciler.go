@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/leanhanc/tero/internal/build"
 	"github.com/leanhanc/tero/internal/containers"
 	"github.com/leanhanc/tero/internal/deploys"
 	"github.com/leanhanc/tero/internal/keys"
 	"github.com/leanhanc/tero/internal/podman"
+	"github.com/leanhanc/tero/internal/retention"
 	"github.com/leanhanc/tero/internal/variables"
 )
 
@@ -201,20 +201,18 @@ func (r *reconciler) releaseValues(ctx context.Context, release deploys.Release)
 	return released.Map(), nil
 }
 
-// removeLeftovers removes BuildKit daemons, app containers and app images
-// that a previous agent process left behind when it stopped mid-deploy. Only
-// the containers and images of live releases are kept.
+// removeLeftovers removes BuildKit daemons and app containers that a previous
+// agent process left behind when it stopped mid-deploy, keeping only the
+// containers of live releases, then prunes app images to the kept releases.
 func removeLeftovers(ctx context.Context, db *sql.DB) error {
 	releases, err := deploys.LiveReleases(ctx, db)
 	if err != nil {
 		return err
 	}
 	liveDeployIDs := map[string]bool{}
-	liveImages := map[string]bool{}
 	liveContainers := map[string]bool{}
 	for _, release := range releases {
 		liveDeployIDs[strconv.FormatInt(release.DeployID, 10)] = true
-		liveImages[release.Image] = true
 		liveContainers[release.Container] = true
 	}
 
@@ -250,26 +248,6 @@ func removeLeftovers(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 
-	return removeLeftoverImages(ctx, liveImages)
+	return retention.Prune(ctx, db)
 }
 
-// removeLeftoverImages removes app images no live release uses, such as the
-// previous release's image when the agent stopped before removing it.
-func removeLeftoverImages(ctx context.Context, liveImages map[string]bool) error {
-	images, err := podman.Run(ctx, "images", "--format", "{{.Repository}}:{{.Tag}}")
-	if err != nil {
-		return err
-	}
-
-	for _, image := range strings.Fields(images) {
-		isAppImage := strings.HasPrefix(image, build.ImagePrefix)
-		if !isAppImage || liveImages[image] {
-			continue
-		}
-		if _, err := podman.Run(ctx, "rmi", "--ignore", image); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
