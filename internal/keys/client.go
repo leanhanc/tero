@@ -317,6 +317,31 @@ func (c *Client) ReleaseVariables(ctx context.Context, release ReleaseRequest) (
 	return released, err
 }
 
+// ApproveRollback lets a rollback of app to deployID get its values. On an app
+// with a sealed variable it needs a confirmed session. Dashboard only.
+func (c *Client) ApproveRollback(ctx context.Context, session, ip, app string, deployID int64) error {
+	return c.call(ctx, VerbRollbackApprove, rollbackApproveArgs{Session: session, IP: ip, App: app, DeployID: deployID}, nil)
+}
+
+// KeepCopies drops the copies of the app's deploys that aren't listed. Agent
+// only.
+func (c *Client) KeepCopies(ctx context.Context, app string, deployIDs []int64) error {
+	return c.call(ctx, VerbCopiesKeep, copiesKeepArgs{App: app, DeployIDs: deployIDs}, nil)
+}
+
+// CopyDifferences names the variables saved with another value than the
+// deploy's container got. Agent only.
+func (c *Client) CopyDifferences(ctx context.Context, app string, deployID int64) ([]ChangedVariable, error) {
+	var changed []ChangedVariable
+	err := c.call(ctx, VerbCopiesDiffer, copiesDifferArgs{App: app, DeployID: deployID}, &changed)
+	return changed, err
+}
+
+// ForgetCopies deletes every copy kept for rollback. Root only.
+func (c *Client) ForgetCopies(ctx context.Context) error {
+	return c.call(ctx, VerbCopiesForget, nil, nil)
+}
+
 // VariablesSummary lists every app's variable names and approved source,
 // with no value. Root only.
 func (c *Client) VariablesSummary(ctx context.Context) ([]AppVariablesSummary, error) {

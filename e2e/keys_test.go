@@ -273,4 +273,11 @@ func testAssumeBreach(t *testing.T) {
 	if strings.Contains(fetchApp(t, fixtureApp("npm"), "/").output, "tero fixture npm") {
 		t.Error("an app still serves after assume-breach")
 	}
+
+	// breach-response: Copies deleted
+	assertContains(t, got, "Rolling back starts again")
+	assertContains(t, must(t, "sudo journalctl -u tero-keys --no-pager | grep 'Values kept for rollback deleted' | tail -1"), "breach")
+	if canRollBack := getDashboard(t, "admin", "/api/apps/"+variablesApp); strings.Contains(canRollBack.body, `"canRollBack":true`) {
+		t.Errorf("a release can still be rolled back to after assume-breach: %s", canRollBack.body)
+	}
 }

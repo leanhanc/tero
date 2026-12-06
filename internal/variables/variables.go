@@ -14,9 +14,18 @@ import (
 // log masking, where they would ruin the log. Sealed values are always masked.
 const minMaskedBytes = 8
 
-// Releaser is the key service's verb for the agent.
+// Releaser is the key service's verbs for the agent.
 type Releaser interface {
 	ReleaseVariables(ctx context.Context, release keys.ReleaseRequest) ([]keys.ReleasedVariable, error)
+	CopyKeeper
+	// CopyDifferences names the variables saved with another value than the
+	// deploy's container got.
+	CopyDifferences(ctx context.Context, app string, deployID int64) ([]keys.ChangedVariable, error)
+}
+
+// CopyKeeper drops the copies of released values whose release isn't kept.
+type CopyKeeper interface {
+	KeepCopies(ctx context.Context, app string, deployIDs []int64) error
 }
 
 // Released is an app's values for one phase of a deploy.
@@ -72,4 +81,18 @@ func ForImage(ctx context.Context, releaser Releaser, app, image string, deployI
 	}
 
 	return releaser.ReleaseVariables(ctx, keys.ReleaseRequest{App: app, Source: source, Phase: keys.PhaseRun, DeployID: deployID})
+}
+
+// ForRollback asks for the values a rollback's target went live with. source
+// is the app's source as just looked up on GitHub; the target image's own is
+// read from its label.
+func ForRollback(ctx context.Context, releaser Releaser, app string, source keys.AppSource, image string, deployID, fromDeploy int64) (Released, error) {
+	imageSource, err := containers.ImageSource(ctx, app, image)
+	if err != nil {
+		return nil, err
+	}
+
+	return releaser.ReleaseVariables(ctx, keys.ReleaseRequest{
+		App: app, Source: source, Phase: keys.PhaseRun, DeployID: deployID, FromDeploy: fromDeploy, ImageSource: imageSource,
+	})
 }

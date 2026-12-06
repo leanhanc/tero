@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -32,11 +33,16 @@ func (env testEnv) save(changes ...VariableChange) (SavedVariables, error) {
 // names none.
 const testRepositoryID = 4242
 
+// lastDeployID numbers the deploys release asks for, each a new one, so a run
+// release gets the saved values rather than an earlier deploy's copy.
+var lastDeployID atomic.Int64
+
 func (env testEnv) release(phase DeployPhase, source AppSource) ([]ReleasedVariable, error) {
 	if source.RepositoryID == 0 {
 		source.RepositoryID = testRepositoryID
 	}
-	return env.agent().ReleaseVariables(context.Background(), ReleaseRequest{App: testApp, Source: source, Phase: phase, DeployID: 7})
+	deployID := lastDeployID.Add(1)
+	return env.agent().ReleaseVariables(context.Background(), ReleaseRequest{App: testApp, Source: source, Phase: phase, DeployID: deployID})
 }
 
 func (env testEnv) mustSave(t *testing.T, changes ...VariableChange) SavedVariables {
@@ -422,7 +428,7 @@ func TestVariableEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reads) != 1 || reads[0].Phase != PhaseRun || reads[0].DeployID != 7 {
+	if len(reads) != 1 || reads[0].Phase != PhaseRun || reads[0].DeployID <= 0 {
 		t.Errorf("reads = %+v", reads)
 	}
 

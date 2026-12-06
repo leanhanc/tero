@@ -163,12 +163,16 @@ type VariableRead struct {
 }
 
 // ReleaseRequest asks for an app's values for one phase of a deploy. Source
-// is what the agent is about to fetch or run.
+// is what the agent is about to fetch or run. A rollback names FromDeploy, the
+// release it goes back to; Source is then the app's source as the agent just
+// looked it up, and ImageSource the one recorded in that release's image.
 type ReleaseRequest struct {
-	App      string      `json:"app"`
-	Source   AppSource   `json:"source"`
-	Phase    DeployPhase `json:"phase"`
-	DeployID int64       `json:"deployId"`
+	App         string      `json:"app"`
+	Source      AppSource   `json:"source"`
+	Phase       DeployPhase `json:"phase"`
+	DeployID    int64       `json:"deployId"`
+	FromDeploy  int64       `json:"fromDeploy,omitempty"`
+	ImageSource AppSource   `json:"imageSource,omitzero"`
 }
 
 // ReleasedVariable is a value on its way to a build or a container.
@@ -497,16 +501,30 @@ func checkAppLimits(stored map[string]storedVariable) error {
 	return nil
 }
 
-// ReleaseVariables returns an app's values for one phase of a deploy, only
-// when the source matches the approved one exactly, GitHub's repository id
-// included. The first release after an approval pins the id the agent found
-// at the approved URL. Every released sealed value is recorded.
+// ReleaseVariables returns an app's values for one phase of a deploy. A build
+// and a deploy's first start get the current values, only when the source
+// matches the approved one exactly, GitHub's repository id included; the first
+// release after an approval pins the id the agent found at the approved URL. A
+// later start of the same deploy gets what its first start got, and a rollback
+// what its target got. Every released sealed value is recorded.
 func (s *Service) ReleaseVariables(ctx context.Context, release ReleaseRequest) ([]ReleasedVariable, error) {
 	isValidPhase := release.Phase == PhaseBuild || release.Phase == PhaseRun
-	if !appNamePattern.MatchString(release.App) || !isValidPhase || release.DeployID <= 0 {
+	if !appNamePattern.MatchString(release.App) || !isValidPhase || release.DeployID <= 0 || release.FromDeploy < 0 {
 		return nil, ErrRefused
 	}
 
+	switch {
+	case release.FromDeploy > 0:
+		return s.releaseForRollback(ctx, release)
+	case release.Phase == PhaseRun:
+		return s.releaseRun(ctx, release)
+	default:
+		return s.releaseCurrent(ctx, release)
+	}
+}
+
+// releaseCurrent returns the app's saved values for the phase.
+func (s *Service) releaseCurrent(ctx context.Context, release ReleaseRequest) ([]ReleasedVariable, error) {
 	stored, err := loadVariables(ctx, s.db, release.App)
 	if err != nil {
 		return nil, err
@@ -608,9 +626,11 @@ func (s *Service) checkReleaseSource(ctx context.Context, release ReleaseRequest
 		return nil
 	}
 
-	// Only a build looks the repository up afresh. A run releases for the id
-	// its image was built from, which an approval may have moved on from.
-	isReplaced := isSameLocation && hasRepositoryID && release.Phase == PhaseBuild
+	// Only a build and a rollback look the repository up afresh. A run
+	// releases for the id its image was built from, which an approval may have
+	// moved on from.
+	isFreshLookup := release.Phase == PhaseBuild || release.FromDeploy > 0
+	isReplaced := isSameLocation && hasRepositoryID && isFreshLookup
 	if isReplaced {
 		if err := markReplaced(ctx, s.db, release.App, release.Source.RepositoryID); err != nil {
 			return err
@@ -697,7 +717,8 @@ func (s *Service) VariablesSummary(ctx context.Context) ([]AppVariablesSummary, 
 // MarkLostVariables records that values sealed with a master key that isn't
 // loaded are gone, so `sudo tero assume-breach` can replace the key. Their rows
 // stay: the dashboard lists them as needing to be set again, and a release fails
-// rather than starting an app without them. Root only.
+// rather than starting an app without them. Copies kept for rollback under such
+// a key are deleted. Root only.
 func (s *Service) MarkLostVariables(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT key_version FROM app_variables WHERE key_version != ?", lostKeyVersion)
 	if err != nil {
@@ -727,7 +748,7 @@ func (s *Service) MarkLostVariables(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return s.forgetLostCopies(ctx)
 }
 
 // resealVariables re-seals every value under the newest key, except those

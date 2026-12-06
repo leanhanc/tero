@@ -349,6 +349,7 @@ func TestFailLiveReleasesLeavesOtherDeploysAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	queuedID := mustEnqueue(t, db, 2)
+	insertRelease(t, db, 1, Superseded, "localhost/tero/api:deploy-0")
 
 	count, err := FailLiveReleases(ctx, db, testNow)
 	if err != nil || count != 1 {
@@ -363,6 +364,10 @@ func TestFailLiveReleasesLeavesOtherDeploysAlone(t *testing.T) {
 	releases, err := SettledLiveReleases(ctx, db)
 	if err != nil || len(releases) != 0 {
 		t.Errorf("live releases after = %v, %v", releases, err)
+	}
+	var keptCount int
+	if err := db.QueryRow("SELECT count(*) FROM deploys WHERE image_kept = 1").Scan(&keptCount); err != nil || keptCount != 0 {
+		t.Errorf("%d images still kept after the reset, %v", keptCount, err)
 	}
 }
 

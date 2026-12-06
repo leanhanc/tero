@@ -32,12 +32,12 @@ Implements all of slice 7: the new capability `rollback` and this change's delta
 
 ## 4. Rollback with the values it ran with
 
-- [ ] 4.1 `0001_keys.sql`: `release_copies`, sealed with additional data naming the table, app, deploy and key version. The run release writes a copy, and a later run release for the same deploy reads it. Covers `key-service: Restart after a reboot`, `Copy moved to another deploy`
-- [ ] 4.2 `from_deploy` on `variables.release`, with the source check by repository id, branch and folder and the agent-only rule; `variables.forget_release` from pruning; the 12-per-app cap. Covers `key-service: Copy after a rename`, `Copy for another source`, `Dashboard asks for a copy`, `Pruned image`
-- [ ] 4.3 Rollback approval on a confirmed session for apps with a sealed variable, valid 5 minutes, required by `from_deploy`; the dashboard asks for the check. Covers `rollback: Rollback without a fresh check`, `Rollback queued by writing the database`
-- [ ] 4.4 Pending changes after a rollback: compare saved values with the live release's copy by name inside `tero-keys` and list differing names (never values). Covers `rollback: Rollback after a variable change`, `Redeploy after a rollback`
-- [ ] 4.5 `key.rotate` re-seals copies; `assume-breach` deletes them and says so; `backup` leaves them and history out; the events. Covers `key-service: Rotation re-seals copies`, `breach-response: Copies deleted`, `backup-restore: No rollback after restore`, `security-log: Rollback recorded`
-- [ ] 4.6 e2e for this part on EC2
+- [x] 4.1 `0001_keys.sql`: `release_copies`, sealed with additional data naming the table, app, deploy and key version. The run release writes a copy, and a later run release for the same deploy reads it. Covers `key-service: Restart after a reboot`, `Copy moved to another deploy`
+- [x] 4.2 `from_deploy` on `variables.release`, with the source check by repository id, branch and folder and the agent-only rule; `copies.keep` after every prune (the agent lists the deploys whose image is kept, `tero-keys` drops the rest); the 12-per-app cap. Covers `key-service: Copy after a rename`, `Copy for another source`, `Dashboard asks for a copy`, `Pruned image`
+- [x] 4.3 Rollback approval on a confirmed session for apps with a sealed variable, valid 5 minutes, required by `from_deploy`; the dashboard asks for the check. Covers `rollback: Rollback without a fresh check`, `Rollback queued by writing the database`
+- [x] 4.4 Pending changes after a rollback: compare saved values with the live release's copy by name inside `tero-keys` and list differing names (never values). Covers `rollback: Rollback after a variable change`, `Redeploy after a rollback`
+- [x] 4.5 `key.rotate` re-seals copies; `assume-breach` deletes them and says so; `backup` leaves them and history out; the events. Covers `key-service: Rotation re-seals copies`, `breach-response: Copies deleted`, `backup-restore: No rollback after restore`, `security-log: Rollback recorded`
+- [x] 4.6 e2e for this part on EC2 (run 20261206-202057-32375, green on all four)
 
 ## 5. Starts that don't copy the image
 

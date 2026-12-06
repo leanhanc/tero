@@ -115,6 +115,35 @@ CREATE TABLE app_sources (
 	approved_at    INTEGER NOT NULL
 );
 
+-- The runtime values each deploy's container was given, so a restart and a
+-- rollback run a release with the values it went live with. values_json is
+-- the set of released variables as JSON, sealed with the master key version in
+-- key_version for the app and deploy named in the row. The source is the one
+-- the values were released for, compared by repository id, branch and folder.
+-- At most 12 per app; the agent drops the copy of a pruned release.
+CREATE TABLE release_copies (
+	app            TEXT    NOT NULL,
+	deploy_id      INTEGER NOT NULL CHECK (deploy_id > 0),
+	repository     TEXT    NOT NULL,
+	branch         TEXT    NOT NULL,
+	root_directory TEXT    NOT NULL,
+	repository_id  INTEGER NOT NULL,
+	key_version    INTEGER NOT NULL,
+	value_set      BLOB    NOT NULL,
+	has_sealed     INTEGER NOT NULL CHECK (has_sealed IN (0, 1)),
+	released_at    INTEGER NOT NULL,
+	PRIMARY KEY (app, deploy_id)
+);
+
+-- Rollbacks the admin approved on a confirmed session, for apps with a sealed
+-- variable. A rollback's values are released only within minutes of one.
+CREATE TABLE rollback_approvals (
+	app         TEXT    NOT NULL,
+	deploy_id   INTEGER NOT NULL,
+	approved_at INTEGER NOT NULL,
+	PRIMARY KEY (app, deploy_id)
+);
+
 -- Connections the admin started on a confirmed session. Only the state's
 -- hash is stored. The admin approves it when GitHub sends them back, and the
 -- agent then uses it once to store the App.

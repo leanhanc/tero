@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/leanhanc/tero/internal/deploylog"
+	"github.com/leanhanc/tero/internal/keys"
 )
 
 func (d testDashboard) insertApp(t *testing.T, name, deployState string) {
@@ -241,22 +242,25 @@ func TestRollbackQueuesADeployOrSaysWhyNot(t *testing.T) {
 	}
 }
 
-// Rollback with values comes later: apps with variables can't roll back yet.
-func TestAppsWithVariablesCantRollBackYet(t *testing.T) {
+// rollback: Rollback without a fresh check
+func TestRollbackOfSealedValuesNeedsAConfirmedSession(t *testing.T) {
 	d := newTestDashboard(t)
 	session := d.setUp(t)
 	d.insertApp(t, "api", "superseded")
 	d.db.Exec("UPDATE deploys SET image = 'localhost/tero/api:deploy-1', image_kept = 1 WHERE id = 1")
 	d.db.Exec("INSERT INTO deploys (app_id, state, image, image_kept, queued_at) VALUES (1, 'live', 'localhost/tero/api:deploy-2', 1, 1)")
-	d.db.Exec("UPDATE apps SET has_variables = 1")
-
-	if response := d.post("/api/apps/api/deploys/1/rollback", map[string]any{}, session); response.Code != http.StatusConflict {
-		t.Errorf("rollback = %d, want 409", response.Code)
+	saved := d.putVariables(map[string]any{"changes": []any{change("API_KEY", "secret", keys.ScopeRuntime, true)}}, session)
+	if saved.Code != http.StatusNoContent {
+		t.Fatalf("seal = %d %s", saved.Code, saved.Body)
 	}
-	var detail struct{ Deploys []map[string]any }
-	json.Unmarshal(d.get("/api/apps/api", session).Body.Bytes(), &detail)
-	if blocker := detail.Deploys[1]["rollbackBlocker"]; blocker != "hasVariables" {
-		t.Errorf("blocker = %v, want hasVariables", blocker)
+
+	*d.now = d.now.Add(6 * time.Minute)
+	refused := d.post("/api/apps/api/deploys/1/rollback", map[string]any{}, session)
+	if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), notConfirmedCode) {
+		t.Errorf("rollback on an unconfirmed session = %d %s, want 403 asking to confirm", refused.Code, refused.Body)
+	}
+	if count, _ := d.deployRows(t); count != 0 {
+		t.Errorf("a refused rollback queued %d deploys", count)
 	}
 }
 

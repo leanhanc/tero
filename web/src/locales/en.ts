@@ -370,13 +370,13 @@ export const en = {
 			rollback: {
 				submit: 'Roll back',
 				confirm: 'Roll back to this release?',
-				explanation: 'Tero starts this release again with no build, and moves traffic to it once it answers.',
+				explanation:
+					'Tero starts this release again with no build and with the variables it ran with, and moves traffic to it once it answers. Variables saved since then show as changes to redeploy.',
 				confirmSubmit: 'Roll back now',
 				cancel: 'Cancel',
 				blockers: {
 					imageRemoved: "Its image is no longer kept, so it can't be rolled back to.",
 					deployInProgress: 'A deploy is in progress. Roll back once it finishes.',
-					hasVariables: "Rolling back isn't available yet for apps with variables.",
 				},
 			},
 			rolledBack: {

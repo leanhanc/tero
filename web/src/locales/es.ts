@@ -365,13 +365,13 @@ export const es: Messages = {
 			rollback: {
 				submit: 'Volver a esta versión',
 				confirm: '¿Volver a esta versión?',
-				explanation: 'Tero vuelve a iniciar esta versión sin compilar, y le pasa el tráfico cuando responde.',
+				explanation:
+					'Tero vuelve a iniciar esta versión sin compilar y con las variables con las que corría, y le pasa el tráfico cuando responde. Las variables guardadas después aparecen como cambios para volver a desplegar.',
 				confirmSubmit: 'Volver ahora',
 				cancel: 'Cancelar',
 				blockers: {
 					imageRemoved: 'Su imagen ya no se guarda, así que no se puede volver a ella.',
 					deployInProgress: 'Hay un despliegue en curso. Se puede volver cuando termine.',
-					hasVariables: 'Volver a una versión anterior todavía no está disponible para apps con variables.',
 				},
 			},
 			rolledBack: {

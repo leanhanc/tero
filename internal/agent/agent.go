@@ -70,7 +70,7 @@ func Run(ctx context.Context, opts Options) error {
 	if interruptedCount > 0 {
 		slog.Info("marked deploys interrupted by a restart as failed", "count", interruptedCount)
 	}
-	if err := removeLeftovers(ctx, opts.DB); err != nil {
+	if err := removeLeftovers(ctx, opts.DB, opts.Variables); err != nil {
 		slog.Error("remove containers left by an interrupted deploy", "error", err)
 	}
 

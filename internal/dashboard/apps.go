@@ -16,6 +16,7 @@ import (
 	"github.com/leanhanc/tero/internal/deploylog"
 	"github.com/leanhanc/tero/internal/deploys"
 	"github.com/leanhanc/tero/internal/githubapp"
+	"github.com/leanhanc/tero/internal/keys"
 	"github.com/leanhanc/tero/internal/source"
 )
 
@@ -151,7 +152,12 @@ func (h *Handler) redeploy(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// rollback queues a deploy that starts an earlier release's kept image.
+// rollback queues a deploy that starts an earlier release's kept image with
+// the values it ran with. The key service hands those out only after this
+// approval, which on an app with a sealed variable needs a confirmed session.
+// It is asked first, so the agent never picks the rollback up before it. A key
+// service that isn't running approves nothing, and the agent then refuses a
+// rollback that needs values.
 func (h *Handler) rollback(w http.ResponseWriter, r *http.Request) {
 	deployID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
@@ -159,7 +165,18 @@ func (h *Handler) rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.apps.Rollback(r.Context(), r.PathValue("name"), deployID)
+	name := r.PathValue("name")
+	if _, err := h.apps.Get(r.Context(), name); err != nil {
+		h.failApps(w, r, err)
+		return
+	}
+	err = h.keys.ApproveRollback(r.Context(), sessionToken(r), clientIP(r), name, deployID)
+	if err != nil && !errors.Is(err, keys.ErrUnavailable) {
+		h.failVariables(w, r, err)
+		return
+	}
+
+	err = h.apps.Rollback(r.Context(), name, deployID)
 	for _, refusal := range rollbackRefusals {
 		if errors.Is(err, refusal) {
 			writeError(w, http.StatusConflict, refusal)
@@ -175,7 +192,7 @@ func (h *Handler) rollback(w http.ResponseWriter, r *http.Request) {
 }
 
 // rollbackRefusals are the reasons a rollback isn't queued, shown as they are.
-var rollbackRefusals = []error{deploys.ErrDeployInProgress, deploys.ErrCannotRollBack, apps.ErrRollbackWithVariables}
+var rollbackRefusals = []error{deploys.ErrDeployInProgress, deploys.ErrCannotRollBack}
 
 // settingsRequest changes the settings it names and leaves the rest.
 type settingsRequest struct {

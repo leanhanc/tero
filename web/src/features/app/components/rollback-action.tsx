@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
-import { type Deploy, errorMessage, type RollbackBlocker, rollBack } from '../../../lib/utils/api';
+import { ConfirmForm } from '../../../components/confirm-form';
+import { type Deploy, errorMessage, isConfirmationRequired, type RollbackBlocker, rollBack } from '../../../lib/utils/api';
 import { useMessages } from '../../../lib/utils/locale';
 
 type RollbackActionProps = {
@@ -10,9 +11,10 @@ type RollbackActionProps = {
 };
 
 /**
- * Rolls the app back to an earlier release after the admin confirms, or says
- * why it can't. The live release and unsuccessful deploys say nothing: their
- * state already tells.
+ * Rolls the app back to an earlier release, with the values it ran with, after
+ * the admin confirms, or says why it can't. On an app with a sealed variable
+ * the server first asks for a fresh check. The live release and unsuccessful
+ * deploys say nothing: their state already tells.
  */
 export function RollbackAction({ appName, deploy, onRollBack }: RollbackActionProps) {
 	const messages = useMessages().app.deploys.rollback;
@@ -41,6 +43,7 @@ function RollbackConfirmation({ appName, deployID, onRollBack }: RollbackConfirm
 	const messages = allMessages.app.deploys.rollback;
 	const [isConfirming, setIsConfirming] = useState(false);
 	const [isSubmitting, setIsSubmitting] = useState(false);
+	const [isCheckingIdentity, setIsCheckingIdentity] = useState(false);
 	const [error, setError] = useState('');
 
 	const confirmRollback = async () => {
@@ -52,10 +55,19 @@ function RollbackConfirmation({ appName, deployID, onRollBack }: RollbackConfirm
 			setIsConfirming(false);
 			onRollBack();
 		} catch (rollbackError) {
+			if (isConfirmationRequired(rollbackError)) {
+				setIsCheckingIdentity(true);
+				return;
+			}
 			setError(errorMessage(rollbackError, allMessages.errors));
 		} finally {
 			setIsSubmitting(false);
 		}
+	};
+
+	const checkIdentityThenRollBack = () => {
+		setIsCheckingIdentity(false);
+		void confirmRollback();
 	};
 
 	if (!isConfirming) {
@@ -71,8 +83,11 @@ function RollbackConfirmation({ appName, deployID, onRollBack }: RollbackConfirm
 			<p>
 				<strong>{messages.confirm}</strong> {messages.explanation}
 			</p>
+			{isCheckingIdentity && (
+				<ConfirmForm onConfirm={checkIdentityThenRollBack} onCancel={() => setIsCheckingIdentity(false)} />
+			)}
 			<div className="row">
-				<button className="t-btn sm" type="button" onClick={confirmRollback} disabled={isSubmitting}>
+				<button className="t-btn sm" type="button" onClick={confirmRollback} disabled={isSubmitting || isCheckingIdentity}>
 					{messages.confirmSubmit}
 				</button>
 				<button className="t-btn secondary sm" type="button" onClick={() => setIsConfirming(false)} disabled={isSubmitting}>

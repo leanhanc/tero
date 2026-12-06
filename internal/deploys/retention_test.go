@@ -97,3 +97,26 @@ func TestMarkImageRemovedClearsEveryDeployThatRanIt(t *testing.T) {
 		t.Errorf("deploys still marked kept = %d, want 1", keptCount)
 	}
 }
+
+// key-service: Pruned image
+func TestKeptReleasesAreThoseWhoseImageIsKept(t *testing.T) {
+	db := openTestDB(t, "api", "web")
+	insertDeploy(t, db, 1, Superseded, "api:1")
+	insertDeploy(t, db, 1, Superseded, "api:2")
+	insertDeploy(t, db, 1, Failed, "api:3")
+	insertDeploy(t, db, 1, Live, "api:4")
+	insertDeploy(t, db, 1, Building, "")
+
+	releases, err := KeptReleases(context.Background(), db, map[string]bool{"api:2": true, "api:4": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := releases["api"], []int64{2, 4, 5}; !slices.Equal(got, want) {
+		t.Errorf("api's kept releases = %v, want %v", got, want)
+	}
+	webReleases, isListed := releases["web"]
+	if !isListed || len(webReleases) != 0 {
+		t.Errorf("web's kept releases = %v, %v, want an empty list so its copies are dropped", webReleases, isListed)
+	}
+}

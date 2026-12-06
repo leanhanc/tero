@@ -84,3 +84,38 @@ func MarkImageRemoved(ctx context.Context, db *sql.DB, image string) error {
 	_, err := db.ExecContext(ctx, "UPDATE deploys SET image_kept = 0 WHERE image = ?", image)
 	return err
 }
+
+// KeptReleases returns, for every app, the deploys whose values the key
+// service keeps: releases whose image is kept, and deploys in progress.
+func KeptReleases(ctx context.Context, db *sql.DB, kept map[string]bool) (map[string][]int64, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT apps.name, deploys.id, deploys.state, deploys.image
+		FROM apps LEFT JOIN deploys ON deploys.app_id = apps.id
+			AND deploys.state IN ('live', 'superseded', 'queued', 'building', 'starting')
+		ORDER BY apps.name, deploys.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	releases := map[string][]int64{}
+	for rows.Next() {
+		var app string
+		var deployID sql.NullInt64
+		var state, image sql.NullString
+		if err := rows.Scan(&app, &deployID, &state, &image); err != nil {
+			return nil, err
+		}
+		if _, isListed := releases[app]; !isListed {
+			releases[app] = []int64{}
+		}
+
+		isFinished := state.String == string(Live) || state.String == string(Superseded)
+		isKept := deployID.Valid && (!isFinished || kept[image.String])
+		if isKept {
+			releases[app] = append(releases[app], deployID.Int64)
+		}
+	}
+
+	return releases, rows.Err()
+}

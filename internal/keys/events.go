@@ -51,6 +51,10 @@ const (
 	EventSourceApproved         EventType = "source_approved"
 	EventVariablesRefused       EventType = "variables_release_refused"
 	EventSealedVariableReleased EventType = "sealed_variable_released"
+	EventRollbackApproved       EventType = "rollback_approved"
+	EventRollbackReleased       EventType = "rollback_released"
+	EventRollbackRefused        EventType = "rollback_refused"
+	EventCopiesDropped          EventType = "release_copies_dropped"
 
 	EventBackupExported EventType = "backup_exported"
 	EventBackupRestored EventType = "backup_restored"
@@ -100,6 +104,10 @@ var eventMessages = map[EventType]string{
 	EventSourceApproved:         "App source approved for its variables",
 	EventVariablesRefused:       "App variables refused to a deploy from an unapproved source",
 	EventSealedVariableReleased: "Sealed app variable released to the agent",
+	EventRollbackApproved:       "Rollback of an app with a sealed variable approved",
+	EventRollbackReleased:       "Values a release went live with released to the agent for a rollback",
+	EventCopiesDropped:          "Values kept for rollback deleted",
+	EventRollbackRefused:        "Values a release went live with refused to a rollback the admin didn't approve",
 
 	EventBackupExported: "Apps' variables exported in a backup with sudo tero backup",
 	EventBackupRestored: "Apps' variables restored from a backup with sudo tero restore",
@@ -112,7 +120,7 @@ var warnings = map[EventType]bool{
 	EventBreachReset: true, EventConfirmFailed: true, EventConfirmCodeFailed: true, EventPasskeyLoginFailed: true,
 	EventPasskeyCounterMismatch: true, EventPasswordChanged: true, EventPasskeyAdded: true, EventPasskeyRemoved: true,
 	EventGitHubConnected: true, EventGitHubDisconnected: true, EventWebhookSignatureFailed: true,
-	EventVariablesRefused: true, EventSourceApproved: true, EventBackupExported: true, EventBackupRestored: true,
+	EventVariablesRefused: true, EventSourceApproved: true, EventRollbackApproved: true, EventRollbackRefused: true, EventBackupExported: true, EventBackupRestored: true,
 }
 
 // appendable lists the events each caller may append. Everything else is

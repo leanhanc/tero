@@ -204,7 +204,7 @@ func (r *reconciler) releaseValues(ctx context.Context, release deploys.Release)
 // removeLeftovers removes BuildKit daemons and app containers that a previous
 // agent process left behind when it stopped mid-deploy, keeping only the
 // containers of live releases, then prunes app images to the kept releases.
-func removeLeftovers(ctx context.Context, db *sql.DB) error {
+func removeLeftovers(ctx context.Context, db *sql.DB, releaser variables.Releaser) error {
 	releases, err := deploys.LiveReleases(ctx, db)
 	if err != nil {
 		return err
@@ -248,5 +248,15 @@ func removeLeftovers(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 
-	return retention.Prune(ctx, db)
+	return retention.Prune(ctx, db, copyKeeper(releaser))
+}
+
+// copyKeeper is the key service, or nil without one: a nil Releaser in a
+// CopyKeeper isn't nil.
+func copyKeeper(releaser variables.Releaser) variables.CopyKeeper {
+	if releaser == nil {
+		return nil
+	}
+
+	return releaser
 }

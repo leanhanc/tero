@@ -136,7 +136,8 @@ const plan = `This resets everything a compromised dashboard could have read or 
   - stops the dashboard, the agent, the apps and every other process running as
     tero, tero-agent or tero-podman
   - deletes every app's image and container and the build cache:
-    apps stay down until you redeploy them
+    apps stay down until you redeploy them, and can't roll back to a release
+    from before
   - moves aside units and cron jobs something running as those users added, and
     deletes their temporary files
   - ends every dashboard session and forgets every trusted browser
@@ -350,9 +351,10 @@ type appSource struct {
 	name, repository, branch, rootDirectory string
 }
 
-// failLiveReleases marks every live release failed in the shared database,
-// since its image goes with tero-podman's store: the agent then doesn't try to
-// start it, and the dashboard asks for a redeploy. It returns every app's
+// failLiveReleases marks every live release failed and every image removed in
+// the shared database, since the images go with tero-podman's store: the agent
+// then doesn't try to start one, and the dashboard asks for a redeploy and
+// offers no rollback. It returns every app's
 // source as the database holds it, which a compromised dashboard could have
 // changed, for the admin to check before redeploying.
 func failLiveReleases(ctx context.Context, opts Options) ([]appSource, error) {
@@ -482,6 +484,11 @@ func reset(ctx context.Context, opts Options) (resetResult, error) {
 	if err != nil {
 		return resetResult{}, err
 	}
+	// The images go with tero-podman's store, so no release can be rolled
+	// back to: the values kept for that go too.
+	if err := client.ForgetCopies(ctx); err != nil {
+		return resetResult{}, fmt.Errorf("delete the values kept for rolling back: %w", err)
+	}
 
 	variables, err := client.VariablesSummary(ctx)
 	if err != nil {
@@ -518,7 +525,7 @@ func report(ctx context.Context, opts Options, aside string, moved []string, res
 			result.gitHubApp.Slug, githubapp.SettingsPage(result.gitHubApp))
 	}
 	fmt.Fprintln(out, "  - Check the SSH keys in ~/.ssh/authorized_keys of every user on this server")
-	fmt.Fprintln(out, "  - Redeploy every app from the dashboard: its image was deleted, so it is built again from source")
+	fmt.Fprintln(out, "  - Redeploy every app from the dashboard: its image was deleted, so it is built again from source. Rolling back starts again with the releases that go live from now")
 	reportSources(out, result.sources)
 	reportVariables(out, result.variables)
 

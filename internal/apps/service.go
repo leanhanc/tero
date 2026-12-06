@@ -263,21 +263,9 @@ func (s *Service) Rollback(ctx context.Context, name string, deployID int64) err
 		return err
 	}
 
-	var hasVariables bool
-	if err := s.db.QueryRowContext(ctx, "SELECT has_variables FROM apps WHERE id = ?", appID).Scan(&hasVariables); err != nil {
-		return err
-	}
-	if hasVariables {
-		return ErrRollbackWithVariables
-	}
-
 	_, err = deploys.EnqueueRollback(ctx, s.db, appID, deployID, s.now())
 	return err
 }
-
-// ErrRollbackWithVariables refuses a rollback of an app with variables, which
-// isn't available yet.
-var ErrRollbackWithVariables = errors.New("Rolling back isn't available yet for apps with variables")
 
 // PendingChange is a change saved for an app's next deploy. Touching a build
 // means redeploying it builds.
@@ -489,9 +477,6 @@ const (
 	BlockedByNotSucceeding    RollbackBlocker = "notSuccessful"
 	BlockedByImageRemoved     RollbackBlocker = "imageRemoved"
 	BlockedByDeployInProgress RollbackBlocker = "deployInProgress"
-	// BlockedByVariables lasts until rollback runs releases with the values
-	// they went live with.
-	BlockedByVariables RollbackBlocker = "hasVariables"
 )
 
 // Detail is everything the app page shows.
@@ -519,14 +504,13 @@ type Detail struct {
 // Get returns an app with its recent deploys, newest first.
 func (s *Service) Get(ctx context.Context, name string) (Detail, error) {
 	var appID int64
-	var hasVariables bool
 	detail := Detail{Name: name, Address: s.address(name)}
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, display_name, repository, branch, root_directory, run_together, deploy_on_push,
-			CASE WHEN poll_failures >= ? THEN poll_error ELSE '' END, start_problem, has_variables
+			CASE WHEN poll_failures >= ? THEN poll_error ELSE '' END, start_problem
 		FROM apps WHERE name = ?`, MaxPollFailures, name).
 		Scan(&appID, &detail.DisplayName, &detail.Repository, &detail.Branch, &detail.RootDirectory, &detail.RunTogether,
-			&detail.DeployOnPush, &detail.PollError, &detail.StartProblem, &hasVariables)
+			&detail.DeployOnPush, &detail.PollError, &detail.StartProblem)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Detail{}, ErrNotFound
 	}
@@ -539,7 +523,7 @@ func (s *Service) Get(ctx context.Context, name string) (Detail, error) {
 		return Detail{}, err
 	}
 
-	detail.Deploys, err = s.recentDeploys(ctx, appID, hasVariables)
+	detail.Deploys, err = s.recentDeploys(ctx, appID)
 	return detail, err
 }
 
@@ -554,7 +538,7 @@ func (s *Service) DeployState(ctx context.Context, deployID int64) (deploys.Stat
 	return deploys.State(state), err
 }
 
-func (s *Service) recentDeploys(ctx context.Context, appID int64, hasVariables bool) ([]Deploy, error) {
+func (s *Service) recentDeploys(ctx context.Context, appID int64) ([]Deploy, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, state, failed_step, reason, commit_sha, commit_message, trigger_type, pushed_by, queued_at, started_at, finished_at,
 			rollback_of, image != '' AND image_kept = 1
@@ -584,7 +568,7 @@ func (s *Service) recentDeploys(ctx context.Context, appID int64, hasVariables b
 
 	hasDeployInProgress := slices.ContainsFunc(recent, func(deploy Deploy) bool { return isInProgress(deploy.State) })
 	for i := range recent {
-		recent[i].RollbackBlocker = rollbackBlocker(recent[i], hasImage[recent[i].ID], hasDeployInProgress, hasVariables)
+		recent[i].RollbackBlocker = rollbackBlocker(recent[i], hasImage[recent[i].ID], hasDeployInProgress)
 		recent[i].CanRollBack = recent[i].RollbackBlocker == ""
 	}
 
@@ -592,9 +576,8 @@ func (s *Service) recentDeploys(ctx context.Context, appID int64, hasVariables b
 }
 
 // rollbackBlocker says why the app can't go back to deploy, or nothing when it
-// can: only an earlier release whose image is kept, while no deploy runs, of
-// an app with no variables.
-func rollbackBlocker(deploy Deploy, isImageKept, hasDeployInProgress, hasVariables bool) RollbackBlocker {
+// can: only an earlier release whose image is kept, while no deploy runs.
+func rollbackBlocker(deploy Deploy, isImageKept, hasDeployInProgress bool) RollbackBlocker {
 	if deploy.State == string(deploys.Live) {
 		return BlockedByBeingLive
 	}
@@ -607,10 +590,6 @@ func rollbackBlocker(deploy Deploy, isImageKept, hasDeployInProgress, hasVariabl
 	if hasDeployInProgress {
 		return BlockedByDeployInProgress
 	}
-	if hasVariables {
-		return BlockedByVariables
-	}
-
 	return ""
 }
 

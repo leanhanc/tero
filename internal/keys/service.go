@@ -446,6 +446,9 @@ func (s *Service) RotateKey(ctx context.Context) ([]int, error) {
 	if err := s.resealVariables(ctx, tx); err != nil {
 		return nil, err
 	}
+	if err := s.resealCopies(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}

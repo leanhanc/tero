@@ -256,14 +256,18 @@ func MarkInterrupted(ctx context.Context, db *sql.DB, now time.Time) (int64, err
 // breachReason is why `tero assume-breach` failed an app's live release.
 const breachReason = "Stopped by `tero assume-breach`, which deleted its image. Redeploy to build it again from source"
 
-// FailLiveReleases fails every live release, whose image `tero
-// assume-breach` deletes, so the agent doesn't try to start it again and the
-// dashboard tells the admin to redeploy. It returns how many there were.
+// FailLiveReleases fails every live release and marks every image removed,
+// since `tero assume-breach` deletes them all: the agent doesn't try to start
+// one again, and the dashboard tells the admin to redeploy and offers no
+// rollback. It returns how many live releases there were.
 func FailLiveReleases(ctx context.Context, db *sql.DB, now time.Time) (int64, error) {
 	result, err := db.ExecContext(ctx,
 		"UPDATE deploys SET state = 'failed', reason = ?, finished_at = ? WHERE state = 'live'",
 		breachReason, now.Unix())
 	if err != nil {
+		return 0, err
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE deploys SET image_kept = 0"); err != nil {
 		return 0, err
 	}
 
@@ -410,6 +414,29 @@ func LoadRollbackTarget(ctx context.Context, db *sql.DB, deployID int64) (Rollba
 	}
 
 	return target, err == nil, err
+}
+
+// PendingChange is a variable saved with another value than the live release
+// runs with.
+type PendingChange struct {
+	Name         string
+	TouchesBuild bool
+}
+
+// AddPendingChanges lists changes as saved since the app's live deploy. A name
+// already listed stays as it is.
+func AddPendingChanges(ctx context.Context, db *sql.DB, appID int64, changes []PendingChange) error {
+	for _, change := range changes {
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO app_pending_changes (app_id, name, touches_build)
+			SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM app_pending_changes WHERE app_id = ? AND name = ?)`,
+			appID, change.Name, change.TouchesBuild, appID, change.Name)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // RecordStartProblem records why the agent can't start an app's live release,

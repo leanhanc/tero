@@ -497,6 +497,11 @@ func TestAssumeBreachListsVariablesWithoutValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	source.RepositoryID = 4242
+	before := keys.NewLocalClient(server.service, keys.CallerAgent)
+	if _, err := before.ReleaseVariables(ctx, keys.ReleaseRequest{App: "shop", Source: source, Phase: keys.PhaseRun, DeployID: 1}); err != nil {
+		t.Fatal(err)
+	}
 
 	var out bytes.Buffer
 	if err := Run(ctx, server.options(&out, "yes\n")); err != nil {
@@ -513,14 +518,20 @@ func TestAssumeBreachListsVariablesWithoutValues(t *testing.T) {
 		t.Errorf("the report holds a value:\n%s", report)
 	}
 
+	// The key service restarted with the new master key.
 	agent := keys.NewLocalClient(server.service, keys.CallerAgent)
-	source.RepositoryID = 4242
-	released, err := agent.ReleaseVariables(ctx, keys.ReleaseRequest{App: "shop", Source: source, Phase: keys.PhaseRun, DeployID: 1})
+	released, err := agent.ReleaseVariables(ctx, keys.ReleaseRequest{App: "shop", Source: source, Phase: keys.PhaseRun, DeployID: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(released) != 2 {
 		t.Errorf("released %d values after the reset", len(released))
+	}
+
+	// rollback: Rollback after assume-breach
+	rollback := keys.ReleaseRequest{App: "shop", Source: source, Phase: keys.PhaseRun, DeployID: 3, FromDeploy: 1, ImageSource: source}
+	if _, err := agent.ReleaseVariables(ctx, rollback); !errors.Is(err, keys.ErrNoCopy) {
+		t.Errorf("rollback to a release from before the reset: err = %v, want no copy", err)
 	}
 }
 

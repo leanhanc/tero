@@ -79,6 +79,10 @@ const (
 	VerbVariablesSummary = "variables.summary"
 	VerbVariablesLost    = "variables.mark-lost"
 	VerbSourceApprove    = "source.approve"
+	VerbRollbackApprove  = "rollback.approve"
+	VerbCopiesKeep       = "copies.keep"
+	VerbCopiesDiffer     = "copies.differences"
+	VerbCopiesForget     = "copies.forget"
 
 	VerbBackupExport = "backup.export"
 	VerbBackupImport = "backup.import"
@@ -96,19 +100,20 @@ var verbs = map[Caller]map[string]bool{
 		VerbGitHubConnectBegin: true, VerbGitHubConnectApprove: true, VerbGitHubDisconnect: true,
 		VerbGitHubStatus: true, VerbGitHubWebhookVerify: true,
 		VerbVariablesList: true, VerbVariablesSave: true, VerbVariablesReads: true, VerbSourceApprove: true,
+		VerbRollbackApprove: true,
 	},
 	// Only the agent talks to GitHub with the App's credentials, so only it
 	// stores the App and gets App tokens. Only it starts containers, so only
 	// it gets apps' sealed values.
 	CallerAgent: {
 		VerbGitHubConnect: true, VerbGitHubStatus: true, VerbGitHubJWT: true,
-		VerbVariablesRelease: true,
+		VerbVariablesRelease: true, VerbCopiesKeep: true, VerbCopiesDiffer: true,
 	},
 	CallerRoot: {
 		VerbStatus: true, VerbSetupIssue: true, VerbLoginReset: true, VerbKeyRotate: true,
 		VerbEventAppend: true, VerbEventList: true,
 		VerbGitHubForget: true, VerbGitHubStatus: true,
-		VerbVariablesSummary: true, VerbVariablesLost: true,
+		VerbVariablesSummary: true, VerbVariablesLost: true, VerbCopiesForget: true,
 		VerbBackupExport: true, VerbBackupImport: true,
 	},
 }
@@ -149,10 +154,12 @@ var errorCodes = map[string]error{
 	"invalid_connection":   ErrInvalidConnection,
 	"invalid_app_key":      ErrInvalidAppKey,
 
-	"invalid_variable":    ErrInvalidVariable,
-	"variable_sealed":     ErrVariableSealed,
-	"too_many_variables":  ErrTooManyVariables,
-	"source_not_approved": ErrSourceNotApproved,
+	"invalid_variable":      ErrInvalidVariable,
+	"variable_sealed":       ErrVariableSealed,
+	"too_many_variables":    ErrTooManyVariables,
+	"source_not_approved":   ErrSourceNotApproved,
+	"no_copy":               ErrNoCopy,
+	"rollback_not_approved": ErrRollbackNotApproved,
 
 	"not_empty":      ErrNotEmpty,
 	"invalid_backup": ErrInvalidBackup,
@@ -316,6 +323,20 @@ type (
 		Session string `json:"session"`
 		App     string `json:"app"`
 		Name    string `json:"name"`
+	}
+	rollbackApproveArgs struct {
+		Session  string `json:"session"`
+		IP       string `json:"ip"`
+		App      string `json:"app"`
+		DeployID int64  `json:"deployId"`
+	}
+	copiesKeepArgs struct {
+		App       string  `json:"app"`
+		DeployIDs []int64 `json:"deployIds"`
+	}
+	copiesDifferArgs struct {
+		App      string `json:"app"`
+		DeployID int64  `json:"deployId"`
 	}
 	sourceApproveArgs struct {
 		Session string    `json:"session"`
@@ -510,6 +531,20 @@ func (s *Service) dispatch(ctx context.Context, caller Caller, req request) (any
 		return withArgs(req, func(args sourceApproveArgs) (any, error) {
 			return struct{}{}, s.ApproveSource(ctx, args.Session, args.IP, args.App, args.Source)
 		})
+	case VerbRollbackApprove:
+		return withArgs(req, func(args rollbackApproveArgs) (any, error) {
+			return struct{}{}, s.ApproveRollback(ctx, args.Session, args.IP, args.App, args.DeployID)
+		})
+	case VerbCopiesKeep:
+		return withArgs(req, func(args copiesKeepArgs) (any, error) {
+			return struct{}{}, s.KeepCopies(ctx, args.App, args.DeployIDs)
+		})
+	case VerbCopiesDiffer:
+		return withArgs(req, func(args copiesDifferArgs) (any, error) {
+			return s.CopyDifferences(ctx, args.App, args.DeployID)
+		})
+	case VerbCopiesForget:
+		return struct{}{}, s.ForgetCopies(ctx)
 	case VerbVariablesRelease:
 		return withArgs(req, func(args ReleaseRequest) (any, error) {
 			return s.ReleaseVariables(ctx, args)

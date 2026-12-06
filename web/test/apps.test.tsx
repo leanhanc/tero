@@ -344,6 +344,28 @@ describe('apps', () => {
 		expect((await screen.findByRole('alert')).textContent).toContain('A deploy is in progress');
 	});
 
+	// rollback: Rollback without a fresh check
+	it('asks for a fresh check before rolling back an app with sealed values', async () => {
+		openAt('/apps/api?tab=deploys');
+		const kept = { ...failedApp.deploys[0], id: 8, state: 'superseded', reason: '', failedStep: '', canRollBack: true, rollbackBlocker: '', rollbackOf: 0 };
+		const calls = mockAPI({
+			'/api/state': [loggedIn],
+			'/api/apps/api': [{ status: 200, body: { ...failedApp, deploys: [kept] } }],
+			'/api/apps/api/deploys/8/rollback': [{ status: 403, body: { error: 'Confirm', code: 'not_confirmed' } }, { status: 202 }],
+			'/api/account/confirm': [{ status: 204 }],
+		});
+		mockEventSource([]);
+		render(<App />);
+
+		await userEvent.click(await screen.findByRole('button', { name: 'Roll back' }));
+		await userEvent.click(screen.getByRole('button', { name: 'Roll back now' }));
+		await userEvent.type(await screen.findByLabelText('Password'), 'pw');
+		await userEvent.type(screen.getByLabelText('6-digit code'), '123456');
+		await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+		await waitFor(() => expect(calls.filter((call) => call.path === '/api/apps/api/deploys/8/rollback')).toHaveLength(2));
+	});
+
 	it('turns off deploy on push and keeps the other setting', async () => {
 		openAt('/apps/api?tab=settings');
 		const calls = mockAPI({

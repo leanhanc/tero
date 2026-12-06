@@ -161,6 +161,94 @@ func testVariables(t *testing.T) {
 	t.Run("app-variables: New values break the app / build-pipeline: App prints a value and exits", testNewValuesBreakTheApp)
 	t.Run("deployments: Key service down at boot / Reboot / App exits", testVariablesWithoutTheKeyService)
 	t.Run("app-variables: Rewritten source refused / Image from another source / Approving a new source", testSourceApproval)
+	t.Run("rollback: Rollback after a variable change / Redeploy after a rollback / key-service: Restart after a reboot / security-log: Rollback recorded", testRollbackWithValues)
+	t.Run("rollback: Rollback queued by writing the database", testRollbackWithoutApproval)
+}
+
+// testRollbackWithValues saves a new value, redeploys, rolls back to the
+// release before, and checks it runs with the values it went live with, also
+// after it restarts, until the admin redeploys.
+func testRollbackWithValues(t *testing.T) {
+	// The last deploy failed on purpose: the release to go back to is the
+	// live one before it.
+	var target int64
+	for _, deploy := range getApp(t, variablesApp).Deploys {
+		if deploy.State == "live" {
+			target = deploy.ID
+		}
+	}
+	if target == 0 {
+		t.Fatal("the app has no live release to roll back to")
+	}
+	currentAdmin.confirm(t, "admin")
+	mustSaveVariables(t, setVariable("E2E_RUNTIME", markedValue("runtime-3"), "runtime", false))
+	if detail := redeployVariables(t); detail.Deploys[0].State != "live" {
+		t.Fatalf("redeploy = %+v", detail.Deploys[0])
+	}
+	waitForAnswer(t, func(answer variablesAnswer) bool { return answer.Running["E2E_RUNTIME"] == markedValue("runtime-3") })
+
+	// The app has a sealed variable, so rolling back needs a confirmed session.
+	currentAdmin.confirm(t, "admin")
+	rollBack(t, variablesApp, target)
+	rollback := waitForDeploy(t, variablesApp).Deploys[0]
+	if rollback.State != "live" || rollback.RollbackOf != target {
+		t.Fatalf("rollback = %+v\n%s", rollback, deployLog(t, rollback.ID))
+	}
+	answer := waitForAnswer(t, func(answer variablesAnswer) bool { return answer.Running["E2E_RUNTIME"] == markedValue("runtime-2") })
+	if answer.Running["E2E_SEALED"] != markedValue("sealed") {
+		t.Errorf("the rolled back release runs with %+v", answer.Running)
+	}
+	if names := pendingNames(t); !slices.Equal(names, []string{"E2E_RUNTIME"}) {
+		t.Errorf("pending after the rollback = %v, want E2E_RUNTIME", names)
+	}
+	journal := must(t, "sudo journalctl -u tero-keys --no-pager | tail -50")
+	assertContains(t, journal, "Rollback of an app with a sealed variable approved", "released to the agent for a rollback")
+
+	// A restart, as after a reboot, runs the values the release went live
+	// with, not the ones saved since.
+	container := liveVariablesContainer(t)
+	must(t, asAgent("podman stop --time 1 "+container))
+	must(t, asAgent("rm /run/tero-env/"+container))
+	waitUntil(t, 3*time.Minute, func() bool {
+		return strings.Contains(fetchApp(t, variablesApp, "/").output, markedValue("runtime-2"))
+	})
+
+	if detail := redeployVariables(t); detail.Deploys[0].State != "live" {
+		t.Fatalf("redeploy after the rollback = %+v", detail.Deploys[0])
+	}
+	waitForAnswer(t, func(answer variablesAnswer) bool { return answer.Running["E2E_RUNTIME"] == markedValue("runtime-3") })
+	if names := pendingNames(t); len(names) != 0 {
+		t.Errorf("pending after redeploying = %v", names)
+	}
+}
+
+// testRollbackWithoutApproval queues a rollback by writing the database, as a
+// compromised dashboard could, with no approval: the app has a sealed
+// variable, so the key service refuses its values and nothing starts.
+func testRollbackWithoutApproval(t *testing.T) {
+	var target int64
+	for _, deploy := range getApp(t, variablesApp).Deploys {
+		if deploy.RollbackBlocker == "" {
+			target = deploy.ID
+			break
+		}
+	}
+	if target == 0 {
+		t.Fatal("no release to roll back to")
+	}
+	before := getApp(t, variablesApp).Deploys[0].ID
+
+	sqlAsDashboard(t, fmt.Sprintf(`INSERT INTO deploys (app_id, state, trigger_type, rollback_of, needs_build, queued_at)
+		VALUES ((SELECT id FROM apps WHERE name = '%s'), 'queued', 'rollback', %d, 0, strftime('%%s', 'now'))`, variablesApp, target))
+	waitUntil(t, 30*time.Second, func() bool { return getApp(t, variablesApp).Deploys[0].ID != before })
+	rollback := waitForDeploy(t, variablesApp).Deploys[0]
+	if rollback.State != "failed" || !strings.Contains(rollback.Reason, "needs your approval") {
+		t.Errorf("rollback with no approval = %s: %s, want failed asking for approval", rollback.State, rollback.Reason)
+	}
+	if got := appVariables(t); got.Running["E2E_RUNTIME"] != markedValue("runtime-3") {
+		t.Errorf("the live release stopped serving: %+v", got)
+	}
+	assertContains(t, must(t, "sudo journalctl -u tero-keys --no-pager | tail -20"), "rollback the admin didn't approve")
 }
 
 func testSaveVariables(t *testing.T) {

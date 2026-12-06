@@ -51,7 +51,7 @@ export type Deploy = {
 };
 
 /** Why a deploy can't be rolled back to, or empty when it can. */
-export type RollbackBlocker = '' | 'live' | 'notSuccessful' | 'imageRemoved' | 'deployInProgress' | 'hasVariables';
+export type RollbackBlocker = '' | 'live' | 'notSuccessful' | 'imageRemoved' | 'deployInProgress';
 
 /** Settings for the whole server. */
 export type ServerSettings = {

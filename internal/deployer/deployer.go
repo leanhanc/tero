@@ -172,10 +172,6 @@ func (p Pipeline) prepareImage(ctx context.Context, deploy deploys.Deploy, deplo
 	return image, false, err
 }
 
-// errRollbackWithVariables refuses a rollback of an app with variables, which
-// would run the earlier release with today's values.
-var errRollbackWithVariables = build.Failure{Reason: "Rolling back isn't available yet for apps with variables. Nothing was started"}
-
 // errNotKeptRelease means the rollback names a deploy that isn't an earlier
 // release of this app with its image kept.
 var errNotKeptRelease = build.Failure{Reason: "This rollback names a deploy that isn't an earlier release of this app with its image kept. Nothing was started"}
@@ -194,10 +190,7 @@ var errOtherSource = build.Failure{Reason: "The release this rollback goes back 
 // repository compared by GitHub's id, which survives a rename. Nothing is
 // pulled or built.
 func (p Pipeline) rollbackImage(ctx context.Context, deploy deploys.Deploy, deployApp app, log *deploylog.Masker) (string, error) {
-	fmt.Fprintf(log, "==> Rolling back to deploy %d. Nothing to fetch or build\n", deploy.RollbackOf)
-	if deployApp.HasVariables {
-		return "", errRollbackWithVariables
-	}
+	fmt.Fprintf(log, "==> Rolling back to deploy %d with the values it ran with. Nothing to fetch or build\n", deploy.RollbackOf)
 
 	target, exists, err := deploys.LoadRollbackTarget(ctx, p.DB, deploy.RollbackOf)
 	if err != nil {
@@ -222,18 +215,11 @@ func (p Pipeline) rollbackImage(ctx context.Context, deploy deploys.Deploy, depl
 	if err != nil {
 		return "", err
 	}
-	if !isSameRelease(imageSource, deployApp.Source) {
+	if !imageSource.IsSameRelease(deployApp.Source) {
 		return "", errOtherSource
 	}
 
 	return target.Image, deploys.ReuseRelease(ctx, p.DB, deploy.ID, deploy.RollbackOf)
-}
-
-// isSameRelease reports whether an image was built from the app's repository,
-// branch and folder. The repository's name may differ after a rename.
-func isSameRelease(imageSource, appSource keys.AppSource) bool {
-	return imageSource.RepositoryID > 0 && imageSource.RepositoryID == appSource.RepositoryID &&
-		imageSource.Branch == appSource.Branch && imageSource.RootDirectory == appSource.RootDirectory
 }
 
 // canRestart reports whether the deploy can restart the live image rather than
@@ -338,9 +324,13 @@ func (p Pipeline) releaseValues(deployApp app, log *deploylog.Masker, ask func(v
 	return released, nil
 }
 
-// releaseForRun gets the values the container of image runs with.
+// releaseForRun gets the values the container of image runs with: for a
+// rollback, the ones its target release ran with.
 func (p Pipeline) releaseForRun(ctx context.Context, deploy deploys.Deploy, deployApp app, image string, log *deploylog.Masker) (map[string]string, error) {
 	released, err := p.releaseValues(deployApp, log, func(releaser variables.Releaser) (variables.Released, error) {
+		if deploy.RollbackOf != 0 {
+			return variables.ForRollback(ctx, releaser, deployApp.Name, deployApp.Source, image, deploy.ID, deploy.RollbackOf)
+		}
 		return variables.ForImage(ctx, releaser, deployApp.Name, image, deploy.ID)
 	})
 	if err != nil {
@@ -356,9 +346,6 @@ func (p Pipeline) releaseForRun(ctx context.Context, deploy deploys.Deploy, depl
 func (p Pipeline) release(ctx context.Context, deploy deploys.Deploy, deployApp app, image string, sharesImage bool, live deploys.Release, hasLive bool, log *deploylog.Masker) error {
 	// Before the old release stops: a refusal must leave it serving.
 	values, err := p.releaseForRun(ctx, deploy, deployApp, image, log)
-	if err == nil && deploy.RollbackOf != 0 && len(values) > 0 {
-		err = errRollbackWithVariables
-	}
 	if err != nil {
 		if !sharesImage {
 			p.discardNewRelease(ctx, "", image, log)
@@ -399,6 +386,9 @@ func (p Pipeline) release(ctx context.Context, deploy deploys.Deploy, deployApp 
 		return err
 	}
 	fmt.Fprintln(log, "==> Live")
+	if deploy.RollbackOf != 0 {
+		p.listRolledBackValues(ctx, deploy, deployApp, log)
+	}
 
 	if hasLive {
 		p.retireOldRelease(ctx, deployApp.Name, hostPort, live, log)
@@ -437,15 +427,55 @@ func (p Pipeline) retireOldRelease(ctx context.Context, appName string, hostPort
 	}
 }
 
+// listRolledBackValues lists the variables saved with other values than the
+// rollback runs with as pending, so the app's page tells what a redeploy would
+// change. The rollback is already live, so a failure only goes to the log.
+func (p Pipeline) listRolledBackValues(ctx context.Context, deploy deploys.Deploy, deployApp app, log io.Writer) {
+	if p.Variables == nil {
+		return
+	}
+
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	changed, err := p.Variables.CopyDifferences(cleanupCtx, deployApp.Name, deploy.ID)
+	if errors.Is(err, keys.ErrUnavailable) && !deployApp.HasVariables {
+		return
+	}
+	if err == nil {
+		changes := make([]deploys.PendingChange, 0, len(changed))
+		for _, variable := range changed {
+			changes = append(changes, deploys.PendingChange{Name: variable.Name, TouchesBuild: variable.TouchesBuild})
+		}
+		err = deploys.AddPendingChanges(cleanupCtx, p.DB, deployApp.ID, changes)
+	}
+	if err != nil {
+		fmt.Fprintf(log, "Couldn't list the variables saved since that release: %v\n", err)
+		return
+	}
+	if len(changed) > 0 {
+		fmt.Fprintf(log, "%d saved variables differ from the ones this release runs with. Redeploy to use them\n", len(changed))
+	}
+}
+
 // pruneImages removes the images of releases the setting no longer keeps. A
 // failure goes to the log and is tried again after the next deploy and when
 // the agent starts.
 func (p Pipeline) pruneImages(ctx context.Context, log io.Writer) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if err := retention.Prune(cleanupCtx, p.DB); err != nil {
+	if err := retention.Prune(cleanupCtx, p.DB, p.copyKeeper()); err != nil {
 		fmt.Fprintf(log, "Couldn't remove the images of older releases: %v\n", err)
 	}
+}
+
+// copyKeeper is the key service, or nil without one: a nil Releaser in a
+// CopyKeeper isn't nil.
+func (p Pipeline) copyKeeper() variables.CopyKeeper {
+	if p.Variables == nil {
+		return nil
+	}
+
+	return p.Variables
 }
 
 func (p Pipeline) discardNewRelease(ctx context.Context, container, image string, log io.Writer) {
@@ -616,6 +646,10 @@ func asVariablesFailure(err error) error {
 	switch {
 	case errors.Is(err, keys.ErrSourceNotApproved):
 		return build.Failure{Reason: "This app's source changed since its variables were saved. Approve the new source on the app's page to deploy with them"}
+	case errors.Is(err, keys.ErrNoCopy):
+		return build.Failure{Reason: "Tero no longer keeps the variables that release ran with, so it can't go back to it. Nothing was started. Deploy instead"}
+	case errors.Is(err, keys.ErrRollbackNotApproved):
+		return build.Failure{Reason: "Rolling back an app with sealed variables needs your approval on the app's page, and approvals last 5 minutes. Nothing was started. Roll back again from the app's page"}
 	case errors.Is(err, keys.ErrKeyNotLoaded):
 		return build.Failure{Reason: "Some of this app's variables were sealed with a master key that was lost. Set them again on the app's page"}
 	case errors.Is(err, keys.ErrUnavailable):
